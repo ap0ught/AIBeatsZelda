@@ -6,16 +6,33 @@ one-square bridge with it. The two maze screens are modelled as the game plays t
 Link out to the EAST freely and to the west only by the north-west-south-west sequence; the Lost Hills (0x1B)
 let him out to the WEST freely and north only by going up four times. The raft docks are fixed-cost edges.
 
-Costs are frames. They are calibrated against the third run's own overworld crossings (calibrate())."""
+Costs are frames. They are calibrated against the third run's own overworld crossings (calibrate()).
+
+THE CARTRIDGE IS IN EVERY KEY. Both caches here are `profile.keyed_cache`, which puts
+`(active().md5, args)` in the key. They were `@lru_cache(maxsize=1)` and `@lru_cache(maxsize=None)`
+keyed on the arguments alone, and `maxsize=1` is a cache *size* rather than a cache key - it
+cannot express "a different cartridge" at all. `free()` answers "where may Link stand on this
+screen" and `neighbors`/`dijkstra`/`nearest_free`/`leg` all plan over it, so a stock walkability set
+served for a Redux screen is not a stale cache that ages out: it is a wrong walking distance on the
+first query, measured at up to 1,606 frames on one screen change
+(testing/test_owroute_cartridge.py). `owmap.py:86,108` were already migrated; this module was not.
+
+`walkable_tile` reads `knowledge/tiles.json`, which is LEARNED BY WALKING and so is a fact about one
+cartridge's overworld. That file carries the md5 it was learned on, and a cartridge whose md5 does
+not match it gets the SEEDS instead - the game's own tile meanings from `TileKB.SEEDS`, which are
+not room-specific - rather than another cartridge's learned answers. Less knowledge fails safe: a
+lattice point nothing vouches for is not free, so the planner reports no path instead of a confident
+27-second detour. That fallback is a design decision and is not evidence the seeds are right for any
+particular cartridge; only a walk of that cartridge settles it. See testing/test_owroute_keyed.py."""
 from __future__ import annotations
 
 import heapq
 import json
-from functools import lru_cache
 from pathlib import Path
 
 from . import owmap
-from .overworld import box_cells, water_bridges, OW_WATER_IDS
+from . import profile as _profile
+from .overworld import box_cells, water_bridges, TileKB, OW_WATER_IDS
 
 HARNESS = Path(__file__).resolve().parent.parent
 STEP = 8 / 1.5                 # frames per 8 px at Link's walking speed
@@ -29,10 +46,26 @@ XS = range(0, 241, 8)
 YS = range(61, 222, 8)
 
 
-@lru_cache(maxsize=1)
+@_profile.keyed_cache
 def _kb():
+    """(walkable, solid) tile ids for the ACTIVE cartridge's overworld.
+
+    Read from `knowledge/tiles.json`, which is learned by walking and therefore belongs to the
+    cartridge named in its own `md5` key. When that stamp does not match the selected cartridge -
+    Redux has never been walked, and no other cartridge has been either - the seeds are returned
+    instead. The seeds are the game's own tile meanings ($24 a doorway, $F3 an arch, the $D3-$DB
+    cliff range) and are not answers about any particular room, so using them under a second
+    cartridge is a weaker claim than using another cartridge's learned walkability.
+
+    This is deliberately NOT a refactor of `TileKB`: that class is the live navigator's knowledge
+    base, it merges on save and it learns during a run, and its `SEEDS` are the same facts. What
+    `TileKB` does not have is the stamp, and what it must not acquire here is a behaviour change to
+    the navigator's own file - so the two read the same document and only this one consults `md5`.
+    """
     tk = json.loads((HARNESS / "knowledge" / "tiles.json").read_text(encoding="utf-8"))
-    return set(tk["ow"]["walkable"]), set(tk["ow"]["solid"])
+    if tk.get("md5") == _profile.active().md5:
+        return set(tk["ow"]["walkable"]), set(tk["ow"]["solid"])
+    return set(TileKB.SEEDS["ow"][0]), set(TileKB.SEEDS["ow"][1])
 
 
 def walkable_tile(t: int) -> bool:
@@ -46,7 +79,7 @@ def walkable_tile(t: int) -> bool:
     return t < 0x89                 # the cartridge's own rule for tiles nobody has stood on yet
 
 
-@lru_cache(maxsize=None)
+@_profile.keyed_cache
 def free(room: int, ladder: bool) -> frozenset:
     cells = owmap.cells(room)
     bridge = set()

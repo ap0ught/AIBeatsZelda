@@ -19,7 +19,7 @@ pickup failure INSIDE the cave (mode 0x0B), which proves everything before the p
 - [`probe_ending.py`](probe_ending.md)
 - [`probe_cave_62.py`](probe_cave_62.md)
 - [`probe_61.py`](probe_61.md)
-- [`smoke_test.py`](smoke_test.md)
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 
 ---
 

@@ -20,7 +20,7 @@ and report where the passage really comes out.
 - [`probe_sword.py`](probe_sword.md)
 - [`probe_ending.py`](probe_ending.md)
 - [`probe_cave_62.py`](probe_cave_62.md)
-- [`smoke_test.py`](smoke_test.md)
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 
 ---
 

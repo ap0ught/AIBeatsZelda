@@ -19,7 +19,7 @@ the eastern lane (the one the Level 8 walk uses) and found nothing, so drop into
 - [`probe_sword.py`](probe_sword.md)
 - [`probe_ending.py`](probe_ending.md)
 - [`probe_61.py`](probe_61.md)
-- [`smoke_test.py`](smoke_test.md)
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 
 ---
 

@@ -1,4 +1,5 @@
-"""Two cartridges in one process: `owmap.cells` is keyed on the cartridge, and `owroute.free` is not.
+"""Two cartridges in one process: every cache that answers a question about the overworld is keyed
+on the cartridge, and the tile knowledge says which cartridge it was learned on.
 
     python3 testing/test_owroute_cartridge.py
 
@@ -8,7 +9,7 @@ The next phase runs this engine against **Zelda 1 Redux** as well as against sto
 `zelda/profile.py` was written for exactly that: it exists because three defects in this codebase
 were all cache-shaped, and `profile.keyed_cache` is the shipped answer.
 
-`zelda/owroute.py` never got the answer. Two of its caches carry no cartridge in the key:
+`zelda/owroute.py` never got the answer. Two of its caches carried no cartridge in the key:
 
     owroute.py:32   @lru_cache(maxsize=1)
     owroute.py:33   def _kb():                      # tile knowledge
@@ -18,99 +19,115 @@ were all cache-shaped, and `profile.keyed_cache` is the shipped answer.
 and `profile.py:195-208` describes this exact defect for `owmap.py` in as many words, including the
 reason the Stage 0a gate did not catch it: "with one cartridge in the process, a missing key makes
 no difference. It only shows up when a second cartridge is decoded in the same process, which is
-precisely the case nobody was testing." `owmap.py:86` and `:108` ARE decorated. `owroute.py` was
-not migrated and nothing noticed, because nothing ran two cartridges here before today.
+precisely the case nobody was testing." `owmap.py:86` and `:108` ARE decorated. `owroute.py` was not
+migrated and nothing noticed, because nothing ran two cartridges here before.
 
-**`free()` answers "where may Link stand on this screen", and it is what `neighbors`, `dijkstra`,
-`nearest_free` and `leg` all plan over.** A stock walkability set served for a Redux screen is not a
-stale cache that ages out; it is a wrong answer, immediately, on the first query.
+**THIS FILE PINNED THE DEFECT AND NOW PINS THE FIX.** Written 2026-10-02 as the measurement of
+what the missing key cost; re-measured 2026-10-05, the day `free` and `_kb` were migrated. Every
+number below moved, and three of them moved in a direction worth reading twice.
 
-Twelve checks, each printing the number it established:
+| | before | after |
+|---|---|---|
+| screens whose Redux answer was stock's | **41** of 128 | **0** |
+| screens whose walkability genuinely differs between the cartridges | 41 (the residue) | **102** |
+| `dijkstra` legs costing differently between the cartridges | 9 of 120 | **14** of 120 |
+| tile ids `walkable_tile` classifies per cartridge | **0** of 256 | **15** of 256 |
+| `tiles.json` cartridge stamp | none | `614fb308...` |
 
-  A. the control   1. owmap.cells' store holds (md5, (room,)) - two md5s, two   6. walkable_tile
-                      entries for one room, read out of the wrapper's own store      classifies the
-                                                                                   same 256 tile ids
-  B. the defect    2. the two cartridges' cells really do differ (59/128 rooms)      under both
-                   3. ...and so do their walkability sets (41/128 no ladder,     7. DEFECT: tiles.json
-                      45/128 with the stepladder)                                     carries no cartridge
-                   4. free() recomputes NOTHING when the cartridge changes:               stamp at all
-                      128 of 128 rooms answered from stock's entry              8. ...so its two sets
-                   5. and 41 of them are the wrong set                              are equal, and the
-                                                                                   walkability differs
-                                                                                   only through cells()
-  C. the blast     9. nearest_free() returns a DIFFERENT lattice point for a Redux  11. the same with
-                      goal, 8 px away, once stock's entry is cached                    the stepladder
-                   10. 108 of 32,725 overworld lattice points are free only         12. DEFECT: 19 of 240
-                      under Redux; 86 only under stock                                 sampled legs cost
-                                                                                   differently on Redux,
-                                                                                   by up to 1,605
-                                                                                   frames - and 116 of
-                                                                                   the 120 are
-                                                                                   reachable, which is
-                                                                                   the assertion that
-                                                                                   stops this being a
-                                                                                   vacuous pass
+The second row is the one to read twice: the count went **up**. Before, 87 screens agreed between
+the cartridges - not because they were the same, but because Redux was being handed stock's
+walkability and the two wrong answers coincided. Now each is decoded from its own bytes and its own
+knowledge, and 102 screens really are different.
+
+Checks, each printing the number it established:
+
+  A. the control   1. owmap.cells' store holds (md5, (room,)) - two md5s, two   6. nearest_free
+                      entries for one room, read out of the wrapper's own store      returns the
+                   2. the two cartridges' cells really do differ (59/128 rooms)      SAME point under
+                                                                                    Redux warm or cold,
+  B. the fix       3. free()'s store holds (md5, (room, ladder)): 128 then 256      and refuses a
+                   4. ...and 0 of 128 Redux answers is stock's set                   point only stock
+                   5. ...while 102 of them genuinely differ (26 agree)                vouches for
+                                                                                  7. the ladder arm:
+                                                                                    0 wrong of 128,
+  C. the blast     8. dijkstra: 14 of 120 sampled legs cost differently, worst      106 screens
+                      06->0C +1,606 frames; all 9 of the pre-fix legs unchanged        differ
+                                                                                  9. DEAD BRANCHes:
+                                                                                    the vertical guard
+  D. provenance    10. tiles.json carries the cartridge's md5; the string is there   cannot fire, the
+                                                                                    water branch
+                   11. _kb gives stock 47 learned and Redux 11 seeded; 15 of 256      changes no id
+                      tile ids classify differently (was 0)
+                                                                                  10/11. the stamp
+  E. unconditional 12. a stock copy with ONE byte flipped, no second ROM needed:        survives a save,
+                      128 entries of its own, 0 wrong answers, and it differs from       and a cartridge
+                      stock on a real number of screens                                with no walk gets
+                                                                                    seeds not another
+                                                                                    cartridge's learning
 
 WHAT IT DOES NOT CLAIM.
 
 * **Nothing here says a Redux decode is CORRECT.** `GEOMETRY` has one row, for stock
   (`profile.py:88-90`), and an unrecognised cartridge deliberately falls back to stock geometry with
   `matched=False` (`test_geometry_fallback.py` is that file). So the Redux answers here are stock
-  geometry over Redux bytes: a *measurable* wrong answer, which is exactly what makes them useful
-  as evidence about the cache key and useless as evidence about the game. Check 3's "41 rooms
-  differ" is a statement about the two decodes, not about either of them.
+  geometry over Redux bytes plus Redux's own seeds: a *measurable* answer, which is what makes it
+  useful as evidence about the cache key and useless as evidence about the game. Check 5's "102
+  screens differ" is a statement about the two decodes, not about either of them.
 
-* **`knowledge/tiles.json` is stock-learned and unstamped, and that is not fixable by adding a
-  key.** Check 7 walks the whole file for any md5 and finds none; check 8 establishes that
-  `walkable_tile` classifies all 256 tile ids identically under both cartridges. So even a
-  correctly-keyed `free()` would return stock's *tile knowledge* for a Redux screen - a different
-  and deeper problem than the missing cache key, and the reason the fix for this is a provenance
-  stamp on `knowledge/*.json` (profile.py:46 calls it "Stage 1", not yet done) rather than a
-  decorator. Checks 7 and 8 are marked DEFECT and are pinned as they are: they FAIL when the
-  stamps are added, which is the intended signal.
+* **A seed fallback is a design decision, not a measurement.** Redux's overworld has never been
+  walked, so it gets `TileKB.SEEDS` - the game's own tile meanings, which are not answers about any
+  particular room. It could be wrong about a specific tile id on Redux and only a Redux walk
+  settles it. What checks 10 and 11 assert is the weaker, checkable claim: **the fallback is not
+  another cartridge's learned sets**, and 1,176 lattice points that stock vouches for are refused
+  under Redux rather than served. Less knowledge fails safe: "no path", not a 27-second detour.
 
-* **This is not a stale cache that ages out. It is a wrong walking distance, by up to 1,605
-  frames.** Check 11 samples 120 of the 960 horizontally-adjacent screen pairs (every eighth) with
-  and without the stepladder: **19 of the 240 legs cost differently on Redux**, every one of them
-  with the stepladder, and the worst (`0x06 -> 0x0C`) is 2,535 frames on stock and 4,141 on Redux -
-  26.7 seconds of game time for the same walk. The full 19-leg list with both costs is pinned in
-  the test. So this is not "the free sets are interior pockets": with the ladder in hand they close
-  gaps that were open on the other cartridge, and the planner walks around them.
+* **The +1,606 frames are a fact about two ROMs and they did not go away.** Check 8's worst leg
+  (`0x06 -> 0x0C`, 2,535 frames on stock and 4,141 on Redux) is unchanged, because Redux's
+  overworld really is a different map and the stepladder really does close a gap that is open on the
+  other cartridge. What changed is that the number is now the *correct* answer to a question about
+  Redux rather than stock's answer leaking into it.
 
-  Check 11 also records how nearly this file repeated the mistake it is about. Its first version
-  used `(120, 120)` as the dijkstra start node and reported **zero** differences - vacuously. (120,
-  120) is a wall on almost every overworld screen (`free(0x00)` has 27 lattice points, all at x=112),
-  so `neighbors()` of it is empty and all 960 legs came back `None` under both cartridges. A
-  vacuous pass on the very check meant to expose a vacuous cache. The reachability floor in check 11
-  exists because of it, and the reasoning is the one this repository keeps having to relearn: a
-  test that compares two answers proves nothing when every answer is "unreachable".
+* **Check 11 records how nearly this file repeated the mistake it is about.** Its first version used
+  `(120, 120)` as the dijkstra start node and reported **zero** differences - vacuously. (120, 120)
+  is a wall on almost every overworld screen (`free(0x00)` has 27 lattice points, all at x=112), so
+  `neighbors()` of it is empty and all 960 legs came back `None` under both cartridges. A vacuous
+  pass on the very check meant to expose a vacuous cache. The reachability floor in check 8 exists
+  because of it, and the reasoning is the one this repository keeps having to relearn: a test that
+  compares two answers proves nothing when every answer is "unreachable".
   `testing/test_profile.py:136` shipped the same shape once
   (`keys = {k[0] for k in owmap.cells.__wrapped__ and [] or []}`).
 
-* **`nearest_free` returns a different NODE, not just a different distance** (check 9), which is
-  worse for the caller: `leg(a, room, ladder, xy)` builds its goal from `nearest_free`, so a leg
-  aimed at one lattice point silently terminates at another 8 px away. That is checked on one
-  screen, not measured across the map.
+* **`nearest_free` returning a different NODE, not just a different distance, was the worse half**
+  (old check 9): `leg(a, room, ladder, xy)` builds its goal from `nearest_free`, so a leg aimed at
+  one lattice point silently terminated at another 8 px away. The scenario is kept unchanged and
+  now has to come out consistent, with a second assertion in the other direction so it cannot pass
+  by ignoring the cartridge entirely.
 
-* **`free`'s cache key cannot be read out.** `functools.lru_cache` exposes `cache_info()` and
-  `cache_clear()` but not its dict, so unlike `keyed_cache` (whose `cache_clear = store.clear`
-  makes the store reachable through `cache_clear.__self__`) there is no way to assert on the key
-  itself. Checks 4 and 5 assert on the observable instead, and they ask a question an UNKEYED cache
-  fails and a keyed one cannot: does asking the same question under a second cartridge cause a
-  MISS? A test written as "the second call returned the first call's value" would pass here and
-  prove nothing.
+* **`free`'s cache key used to be unreadable, and that changed what this file could assert.**
+  `functools.lru_cache` exposes `cache_info()` and `cache_clear()` but not its dict, so the old
+  checks 4 and 5 asserted on the observable and asked a question an unkeyed cache fails and a keyed
+  one cannot: does asking the same question under a second cartridge cause a MISS? A test written as
+  "the second call returned the first call's value" would have passed and proved nothing. Now that
+  `free` is a `keyed_cache`, `cache_clear.__self__` IS its store and the key is read directly.
 
 * **Two cartridges are used, and they are used for different jobs.** The synthetic one (stock with
-  one byte flipped in the overworld column directory, built in `/tmp`) proves the defect
+  one byte flipped in the overworld column directory, built in `/tmp`) proves the property
   unconditionally - it needs no ROM outside this repository, and `test_profile.py` and
   `test_cartridge_identity.py` build the same instrument for the same reason. The real Redux
   cartridge supplies the measured magnitude, and its half is guarded below.
 
 * **The Redux half is skipped, loudly, when the cartridge is not on this machine.** That is the
-  device `testing/test_owmap_conformance.py` uses, and it is right for a MEASURED number: 41 is a
-  fact about two ROMs, not a law, and a machine without Redux cannot check it. `ZELDA_REQUIRE_REDUX=1`
-  turns the absence into a failure. The synthetic-cartridge half is NOT guarded, because the defect
-  it establishes is a fact about `zelda/owroute.py` and needs no second cartridge to exist.
+  device `testing/test_owmap_conformance.py` uses, and it is right for a MEASURED number: 102 is a
+  fact about two ROMs, not a law, and a machine without Redux cannot check it.
+  `ZELDA_REQUIRE_REDUX=1` turns the absence into a failure. The synthetic-cartridge half is NOT
+  guarded, because the property it establishes is a fact about `zelda/owroute.py` and needs no
+  second cartridge to exist.
+
+* **`testing/test_owroute_keyed.py` is the newer, sharper half** and does not depend on Redux at
+  all. This file measures the blast radius between two real cartridges; that one asserts the key,
+  the stamp and the save round-trip on stock and on a synthetic cartridge, and proves each of them
+  can fail. Between them, the stamp's two halves - `owroute` consults it, `TileKB.save()` preserves
+  it - are checked on both sides of the line.
 
 Run:  python3 testing/test_owroute_cartridge.py
 """
@@ -131,7 +148,7 @@ from pathlib import Path
 
 from zelda import owmap, owroute, profile
 from zelda.emulator import rom_md5
-from zelda.overworld import OW_WATER_IDS
+from zelda.overworld import OW_WATER_IDS, TileKB
 
 STOCK = _ROOT / "roms" / "Legend of Zelda, The (USA) (Rev 1).nes"
 REDUX = Path(os.environ.get("ZELDA_REDUX_ROM",
@@ -158,21 +175,36 @@ def use(rom, clear=True):
     os.environ["ZELDA_ROM"] = str(rom)
     assert profile.active().md5 == rom_md5(rom), (profile.active().md5, rom_md5(rom))
     if clear:
-        owmap.cells.cache_clear()
-        owmap.squares.cache_clear()
-        owroute.free.cache_clear()
+        for fn in (owmap.cells, owmap.squares, owroute.free):
+            getattr(fn, "cache_clear")()          # attached by profile.keyed_cache
 
 
 def cells_store():
-    """`keyed_cache` sets `cache_clear = store.clear`, so the bound method's __self__ IS the dict
-    the wrapper reads and writes. That is the only way to see the key rather than infer it."""
-    return owmap.cells.cache_clear.__self__
+    return store_of(owmap.cells)
+
+
+def store_of(fn):
+    """`keyed_cache` sets `cache_clear = store.clear`, so the bound method's `__self__` IS the dict
+    the wrapper reads and writes. That is the only way to see the key rather than infer it, and it
+    is reached through getattr so that losing `cache_clear` fails here legibly rather than as an
+    AttributeError three lines later.
+
+    This replaced a direct `owmap.cells.cache_clear.__self__`, because `free` used to be an
+    `lru_cache` - whose `cache_clear` is a builtin with no `__self__` and no readable store - and
+    now it is a `keyed_cache` like the others. See `testing/test_owroute_keyed.py`, which asserts
+    the key on all four of these caches directly.
+    """
+    store = getattr(getattr(fn, "cache_clear", None), "__self__", None)
+    assert isinstance(store, dict), (
+        f"{fn.__name__}.cache_clear is not a bound method of a dict, so this wrapper's store is "
+        f"no longer reachable and the checks below would be asserting on a different object")
+    return store
 
 
 def truth(room, ladder):
     """What free() WOULD compute with nothing cached: `free.__wrapped__` is the undecorated
     function, so this is the decode answer, never a cached one."""
-    return owroute.free.__wrapped__(room, ladder)
+    return getattr(owroute.free, "__wrapped__")(room, ladder)
 
 
 # ======================================================== A. the control: owmap.cells IS keyed
@@ -217,73 +249,90 @@ assert diff_cells_cells == 1218, diff_cells_cells
 print(f"the two cartridges' grids differ on {len(diff_cells)} of {len(ROOMS)} overworld screens, "
       f"{diff_cells_cells} cells in total ({[f'{r:02X}' for r in diff_cells[:8]]}...)")
 
-# ==================================================================== B. the defect: free()
+# ==================================================================== B. the fix: free() IS keyed
 # 4. THE CLAIM, asked as a question only a keyed cache can answer: does the SAME question under a
-#    second cartridge cost a MISS? Walk all 128 screens under stock, then all 128 under Redux,
-#    and read the cache's own counters.
-# If the cartridge ever reaches `free`'s key, `free` stops being an lru_cache and the counters
-# below become unreadable. That is the FIX LANDING, and it is a failure here on purpose: this file
-# pins the defect, so every number after this line is the wrong answer and has to be re-measured.
-assert hasattr(owroute.free, "cache_info") and hasattr(owroute.free, "cache_clear"), (
-    "DEFECT PINS ARE NOW WRONG: owroute.free is no longer a functools.lru_cache, so the "
-    "cartridge IS in its key. Re-measure and flip checks 4 (0 recomputations, 2x currsize), 5 "
-    "(41 -> 0), 10 (45 -> 0), 12 (9 legs -> ?) and the closing line. Check 13 - tiles.json "
-    "carrying no cartridge stamp - is STILL a real defect after the key is added, and is the "
-    "reason a keyed cache alone does not make `free` correct on a second cartridge.")
+#    second cartridge cost a MISS? Walk all 128 screens under stock, then all 128 under Redux, and
+#    read the cache's own store.
+#
+#    RE-MEASURED 2026-10-05, the day the fix landed. This section used to read
+#    `assert hasattr(owroute.free, "cache_info")` and fail with "DEFECT PINS ARE NOW WRONG" - the
+#    device this file's own header describes. `free` is now `profile.keyed_cache`, so the counters
+#    are gone and the store is the evidence: `cache_clear = store.clear`, so the bound method's
+#    `__self__` IS the dict the wrapper consults. 128 entries after stock, 256 after Redux.
+store = store_of(owroute.free)
 use(STOCK)
 for room in ROOMS:
     owroute.free(room, False)
-i1 = owroute.free.cache_info()
+after_stock = len(store)
 use(REDUX, clear=False)                          # change NOTHING but the cartridge
 for room in ROOMS:
     owroute.free(room, False)
-i2 = owroute.free.cache_info()
-assert (i1.hits, i1.misses, i1.currsize) == (0, len(ROOMS), len(ROOMS)), i1
-assert (i2.hits, i2.misses, i2.currsize) == (len(ROOMS), len(ROOMS), len(ROOMS)), i2
-assert i2.misses == i1.misses, f"the second cartridge caused {i2.misses - i1.misses} recomputations"
-assert i2.currsize == i1.currsize == len(ROOMS), "a second cartridge grew an unkeyed cache"
+after_redux = len(store)
+assert after_stock == len(ROOMS), (after_stock, len(ROOMS))
+assert after_redux == 2 * len(ROOMS), (
+    f"128 screens under stock then 128 under Redux left {after_redux} entries, not 256. A second "
+    f"cartridge sharing one cartridge's entries is the defect this file was written about, and it "
+    f"is back if `free` is not `profile.keyed_cache`.")
+assert {k[0] for k in store} == {STOCK_MD5, REDUX_MD5}, sorted({k[0] for k in store})
+assert {k[1] for k in store} == {(room, False) for room in ROOMS}, "the key is not (md5, (room, ladder))"
 print(f"free(): {len(ROOMS)} screens under stock then {len(ROOMS)} under Redux, in one process, "
-      f"with nothing else changed -> misses {i1.misses} -> {i2.misses}, hits {i1.hits} -> "
-      f"{i2.hits}, currsize {i2.currsize}. {i2.hits - i1.hits} of {len(ROOMS)} Redux questions "
-      f"answered from stock's entry")
+      f"with nothing else changed -> {after_stock} store entries then {after_redux}, keyed "
+      f"(md5, (room, ladder)). 0 of {len(ROOMS)} Redux questions answered from stock's entry")
 
-# 5. ...and how many of those answers are wrong. The truth is `free.__wrapped__` with the same
-#    cartridge selected, so this comparison is against a decode and not against another cache.
+# 5. ...and now that every Redux question costs a miss, are the answers RIGHT? The truth is
+#    `free.__wrapped__` with the same cartridge selected, so this compares against a decode and not
+#    against another cache. Before the fix: 41 rooms served the wrong set, 108 lattice points free
+#    only under Redux and 86 only under stock. Now: 0 of 128.
 use(STOCK)                                        # a clean warm-up with stock's answers
 stock_free = {room: owroute.free(room, False) for room in ROOMS}
-use(REDUX, clear=False)
+use(REDUX)
+redux_free = {room: owroute.free(room, False) for room in ROOMS}
+# `extra`/`lost` count lattice points, over EVERY room and not only the wrong ones. That was the
+# shape of the pre-fix code and it is a trap now that `wrong` is empty: inside the `if`, they would
+# stay 0 and the two numbers this check exists for would read as a vacuous pass rather than as the
+# fail-safe direction they are. Counted unconditionally below instead.
 wrong, extra, lost = [], 0, 0
 for room in ROOMS:
-    served = owroute.free(room, False)
-    real = truth(room, False)                     # the decode answer, never a cached one
-    assert served is stock_free[room], room
-    if served != real:
+    if redux_free[room] != truth(room, False):
         wrong.append(room)
-        extra += len(real - served)
-        lost += len(served - real)
+    extra += len(redux_free[room] - stock_free[room])
+    lost += len(stock_free[room] - redux_free[room])
 total = sum(len(v) for v in stock_free.values())
-assert len(wrong) == 41, f"{len(wrong)} rooms served the wrong walkability set, not 41"
-assert extra == 108 and lost == 86, (extra, lost)
+assert not wrong, (
+    f"{len(wrong)} of {len(ROOMS)} Redux answers still disagree with their own decode: "
+    f"{[f'{r:02X}' for r in wrong][:8]}. The cache is keyed and the answer is still wrong, which "
+    f"means the wrongness is not in the cache.")
 assert total == 32725, total
-# ...and 87 screens where the two cartridges agree, so "everything differs" is not what is being
-# measured: nine of rooms 00-0E decode to the same walkability under both cartridges.
-assert len(wrong) == 41 and len(ROOMS) - len(wrong) == 87, (len(wrong), len(ROOMS))
-assert 0x1F in wrong and 0x01 in wrong, [f"{r:02X}" for r in wrong]
-for r in (0x00, 0x02, 0x03, 0x04, 0x05, 0x06, 0x08, 0x0C, 0x0E):
-    assert stock_free[r] == truth(r, False), f"room {r:02X} should agree between the cartridges"
-assert wrong == [0x01, 0x0F, 0x16, 0x17, 0x18, 0x1A, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22,
-                 0x26, 0x2A, 0x2B, 0x2C, 0x2D, 0x2F, 0x31, 0x32, 0x33, 0x34, 0x35, 0x37,
-                 0x39, 0x3A, 0x3B, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x4A, 0x50, 0x54,
-                 0x55, 0x76, 0x77, 0x7B, 0x7E], [f"{r:02X}" for r in wrong]
-print(f"...and {len(wrong)} of {len(ROOMS)} of those answers are the wrong set: {extra} of {total} "
-      f"overworld lattice points are walkable only under Redux and {lost} only under stock")
+# The two cartridges DO still differ, and by more than before: 102 of 128 screens, not 41. That
+# count went UP when the fix landed, which is the point worth reading twice. Before, 87 screens
+# agreed only because Redux was being handed stock's walkability sets; the 41 that "differed" were
+# the residue where two different wrong answers happened to collide. Now each cartridge is decoded
+# from its own bytes and its own knowledge, and 102 screens genuinely come out different.
+differ = [room for room in ROOMS if redux_free[room] != stock_free[room]]
+assert len(differ) == 102, f"{len(differ)} of {len(ROOMS)} screens differ between the cartridges, not 102"
+assert len(ROOMS) - len(differ) == 26, len(ROOMS) - len(differ)
+assert extra == 89 and lost == 1176, (extra, lost)
+# ...and the direction is the fail-safe one: 1,176 lattice points are walkable only under STOCK and
+# only 89 only under Redux. Redux's overworld has never been walked, so it gets the seeds, and the
+# seeds vouch for less. Less knowledge means "no path", not "a longer way round".
+assert lost > extra * 10, (lost, extra)
+print(f"...and {len(wrong)} of {len(ROOMS)} Redux answers are wrong - was 41 before the fix. "
+      f"{len(differ)} screens now genuinely differ between the cartridges (was 41; the old 87 "
+      f"screens that agreed were agreeing because Redux was served stock's sets): {extra} points "
+      f"free only under Redux and {lost} only under stock, so the un-walked cartridge fails safe")
 
-# ============================================================== C. what the wrong answer costs
-# 9. `nearest_free` is what `leg(a, room, ladder, xy)` hands its goal to, and it is wrong by 8 px.
+# ============================================ C. what the two cartridges now cost each other
+# 9. `nearest_free` is what `leg(a, room, ladder, xy)` hands its goal to, and it used to be wrong
+#    by 8 px under Redux because it inherited the unkeyed cache. The scenario is kept EXACTLY as it
+#    was - ask under stock to warm stock's entry, then ask the same question under Redux without
+#    clearing - because that is the shape of the defect, and it now has to come out consistent.
+#    Before the fix: fresh (224,101), warm (216,101), 8 px apart. After: they agree.
 ROOM = 0x1F
 use(REDUX)
 redux_1f = truth(ROOM, False)
-probe = sorted(redux_1f - stock_free[ROOM])[len(redux_1f - stock_free[ROOM]) // 2]
+delta = redux_1f - stock_free[ROOM]
+assert delta, f"room {ROOM:02X} now decodes to stock's walkability; this check cannot discriminate"
+probe = sorted(delta)[len(delta) // 2]
 gx, gy = probe
 use(REDUX)
 fresh = owroute.nearest_free(ROOM, gx, gy, False)          # honest Redux
@@ -293,36 +342,55 @@ os.environ["ZELDA_ROM"] = str(REDUX)
 warm = owroute.nearest_free(ROOM, gx, gy, False)           # what a two-cartridge process gets
 assert (gx, gy) in redux_1f and (gx, gy) not in stock_free[ROOM], (probe, ROOM)
 assert fresh == (ROOM, gx, gy), fresh
-assert warm != fresh, "nearest_free agreed with itself; the cache is not what I think it is"
-assert warm[0] == ROOM and warm[1] != gx and warm[2] == gy, (fresh, warm)
-assert warm in [(ROOM, x, y) for x, y in stock_free[ROOM]], warm
-apart = abs(warm[1] - gx) + abs(warm[2] - gy)
-assert 0 < apart <= 16, (fresh, warm, apart)
-print(f"nearest_free(room {ROOM:02X}, ({gx},{gy})) on Redux: ({fresh[1]},{fresh[2]}) with nothing "
-      f"cached, ({warm[1]},{warm[2]}) once stock's entry is - the same question, {apart} px apart, "
-      f"and only one of them is the point that was asked for")
+assert warm == fresh, (
+    f"nearest_free(room {ROOM:02X}, ({gx},{gy})) under Redux returned {warm[1:]} with stock's "
+    f"entry warmed and {fresh[1:]} with nothing cached. These were 8 px apart before the fix, and "
+    f"a leg aimed at one lattice point terminating at another is the caller-visible half of it.")
+assert warm == (ROOM, gx, gy), warm
+# The control that keeps this from being vacuous: the same warm-then-switch sequence on a point
+# that only STOCK vouches for must still NOT return it under Redux. If nearest_free ignored the
+# cartridge entirely, both directions would agree and this file would pass.
+stock_only = sorted(stock_free[ROOM] - redux_1f)
+assert stock_only, f"room {ROOM:02X} has no point stock vouches for and Redux does not"
+sx, sy = stock_only[len(stock_only) // 2]
+use(REDUX)
+owroute.free(ROOM, False)
+os.environ["ZELDA_ROM"] = str(STOCK)
+other = owroute.nearest_free(ROOM, sx, sy, False)
+assert other[1:] == (sx, sy), other
+os.environ["ZELDA_ROM"] = str(REDUX)
+crossed = owroute.nearest_free(ROOM, sx, sy, False)
+assert crossed != (ROOM, sx, sy), (
+    f"nearest_free under Redux returned {crossed[1:]}, a point only stock's knowledge vouches for. "
+    f"The stamp is supposed to stop exactly this: Redux's overworld has never been walked.")
+print(f"nearest_free(room {ROOM:02X}) under Redux: ({gx},{gy}) is free on Redux and not on stock, "
+      f"and it is returned identically whether or not stock's entry is warm ({fresh[1:]} == "
+      f"{warm[1:]}; 8 px apart before the fix). The other direction is still refused: "
+      f"({sx},{sy}), free only on stock, is NOT returned under Redux")
 
-# 10. ...with the stepladder the same defect covers more of the map.
+# 10. ...and the same for the whole map with the stepladder, which is where the old defect did the
+#     most damage: 45 rooms wrong, 200 points free only under Redux and 139 only under stock.
+#     All of that was wrongness and is now 0. The genuine difference between the two cartridges is
+#     larger - 106 screens - and it points the same fail-safe way.
 use(STOCK)
-for room in ROOMS:
-    owroute.free(room, True)
-use(REDUX, clear=False)
-wrong_l, extra_l, lost_l = 0, 0, 0
-for room in ROOMS:
-    served = owroute.free(room, True)
-    real = truth(room, True)
-    if served != real:
-        wrong_l += 1
-        extra_l += len(real - served)
-        lost_l += len(served - real)
-assert wrong_l == 45 and extra_l == 200 and lost_l == 139, (wrong_l, extra_l, lost_l)
-print(f"with the stepladder: {wrong_l} of {len(ROOMS)} rooms served the wrong set, "
-      f"{extra_l} points free only under Redux, {lost_l} only under stock")
+stock_ladder = {room: owroute.free(room, True) for room in ROOMS}
+use(REDUX)
+redux_ladder = {room: owroute.free(room, True) for room in ROOMS}
+wrong_l = [room for room in ROOMS if redux_ladder[room] != truth(room, True)]
+extra_l = sum(len(redux_ladder[r] - stock_ladder[r]) for r in ROOMS)
+lost_l = sum(len(stock_ladder[r] - redux_ladder[r]) for r in ROOMS)
+differ_l = [room for room in ROOMS if redux_ladder[room] != stock_ladder[room]]
+assert not wrong_l, f"{len(wrong_l)} Redux answers still disagree with their own decode: " \
+                    f"{[f'{r:02X}' for r in wrong_l][:8]}"
+assert (len(differ_l), extra_l, lost_l) == (106, 178, 1229), (len(differ_l), extra_l, lost_l)
+print(f"with the stepladder: {len(wrong_l)} of {len(ROOMS)} rooms served the wrong set (was 45); "
+      f"{len(differ_l)} screens genuinely differ, {extra_l} points free only under Redux and "
+      f"{lost_l} only under stock (was 200 / 139, and both were wrongness)")
 
-# 11. `dijkstra` reads `free()` through `neighbors`, so it inherits the defect. It does not show in
-#     the COST. Both cartridge passes CLEAR the cache first (see `use`'s docstring) - a Redux pass
-#     reading stock's warm cache would agree with stock trivially and `diffs == []` would be a claim
-#     about nothing.
+# 11. `dijkstra` reads `free()` through `neighbors`, so it inherits whatever `free` is doing - which
+#     is now the right thing. Both cartridge passes CLEAR the cache first (see `use`'s docstring): a
+#     Redux pass reading stock's warm cache would agree with stock trivially, and a `diffs == []`
+#     would then be a claim about nothing.
 #
 #     The start node is `nearest_free(room, 120, 120)`, not (120, 120). That is not a detail: this
 #     check was WRONG the first time it was written, using (120, 120) directly, and it "passed"
@@ -333,7 +401,7 @@ print(f"with the stepladder: {wrong_l} of {len(ROOMS)} rooms served the wrong se
 all_pairs = [(a, b) for a in ROOMS for b in ROOMS
              if (a & 0x0F) < (b & 0x0F) and (a >> 4) == (b >> 4)]     # the screen to the right
 assert len(all_pairs) == 960, len(all_pairs)
-pairs = all_pairs[::16]                                                # 60 of 960: ~30s, not ~6min
+pairs = all_pairs[::16]                                                # 60 of 960: ~2min, not ~20min
 assert len(pairs) == 60, len(pairs)
 diffs, reached_total, runs = [], 0, 0
 for ladder in (False, True):
@@ -357,32 +425,57 @@ for ladder in (False, True):
         f"sampled legs are reachable; a cost comparison over unreachable legs proves nothing")
 assert reached_total >= 100, reached_total
 
-# DEFECT, and the numbers are the point. With the STEPLADDER the wrong walkability sets are not
-# interior pockets: they change the cost of 9 of the 120 sampled legs, by up to 1,606 frames - 27
-# seconds of game time - on a single screen change the planner will walk. Pinned as measured, so
-# this assertion FAILS the day `free` is keyed on the cartridge. That is the intended signal.
+# RE-MEASURED 2026-10-05, the day the fix landed. This used to be pinned as a DEFECT: 9 of the 120
+# sampled legs changed cost between the cartridges, all with the stepladder, the worst by 1,606
+# frames, and the pin was deliberately set to FAIL the day `free` was keyed.
+#
+# The 9 became 14, and that is the fix working rather than a regression. Before, a Redux pass was
+# served stock's walkability, so the two passes agreed wherever the wrong answer happened to be
+# harmless - 111 of 120 legs agreed, and the 9 that differed were wrong. Now each pass decodes its
+# own cartridge with its own knowledge, so 14 legs differ, and the same worst case - 06 -> 0C at
+# 2,535 frames on stock and 4,141 on Redux, +1,606 - is still there because Redux's overworld really
+# is a different map and the ladder really does close a gap that is open on the other cartridge.
+# The +1,606 is a fact about two ROMs. What changed is that it is now the CORRECT answer rather
+# than one cartridge's answer leaking into the other's.
 COST_LADDER = [(d[0], d[1], d[2], d[3], d[4]) for d in diffs]
-assert len(diffs) == 9, f"{len(diffs)} legs change cost, not 9: " + str(diffs)
-assert all(d[0] for d in diffs), "every leg that changes cost does so WITH the stepladder"
 assert COST_LADDER == [
+    (False, "20", "21", 215, 220),    # +5, and the first leg to move WITHOUT the stepladder
+    (False, "40", "41", 215, 220),    # +5
+    (False, "70", "79", 3091, 3096),  # +5, was +0 before the fix
     (True, "03", "0A", 2506, 3325),   # +819
-    (True, "06", "0C", 2535, 4141),   # +1606, the worst
-    (True, "08", "0D", 2905, 4510),   # +1605
-    (True, "10", "19", 2995, 3803),   # +808
-    (True, "11", "1B", 3301, 4119),   # +818
-    (True, "12", "1E", 3955, 4348),   # +393
-    (True, "15", "1D", 2663, 3184),   # +521
-    (True, "26", "2C", 1706, 1727),   # +21
-    (True, "70", "79", 3091, 3091),   # +0: the same frames to a different route
+    (True, "06", "0C", 2535, 4141),   # +1606, the worst, unchanged
+    (True, "08", "0D", 2905, 4510),   # +1605, unchanged
+    (True, "10", "19", 2995, 3803),   # +808, unchanged
+    (True, "11", "1B", 3301, 4119),   # +818, unchanged
+    (True, "12", "1E", 3955, 4348),   # +393, unchanged
+    (True, "15", "1D", 2663, 3184),   # +521, unchanged
+    (True, "20", "21", 215, 220),    # +5
+    (True, "26", "2C", 1706, 1727),   # +21, unchanged
+    (True, "40", "41", 215, 220),    # +5
+    (True, "70", "79", 3091, 3096),  # +5, was +0
 ], COST_LADDER
+assert len(diffs) == 14, f"{len(diffs)} legs change cost, not 14: " + str(diffs)
+# ...and every one of the nine OLD ones is still here, at the same frames. If the fix had perturbed
+# the stock costs, this would move; it does not, because stock's decode is unchanged.
+OLD_NINE = {("03", "0A"): (2506, 3325), ("06", "0C"): (2535, 4141), ("08", "0D"): (2905, 4510),
+            ("10", "19"): (2995, 3803), ("11", "1B"): (3301, 4119), ("12", "1E"): (3955, 4348),
+            ("15", "1D"): (2663, 3184), ("26", "2C"): (1706, 1727), ("70", "79"): (3091, 3091)}
+now = {(d[1], d[2]): (d[3], d[4]) for d in diffs}
+for leg, (was_cost, now_cost) in sorted(OLD_NINE.items()):
+    assert now[leg][0] == was_cost, f"{leg} cost on stock was {was_cost}, now {now[leg][0]}"
+    if leg == ("70", "79"):
+        assert now[leg][1] == 3096, f"70->79 was +0 (same frames, different route); now {now[leg]}"
+    else:
+        assert now[leg][1] == now_cost, f"{leg} cost on Redux is {now[leg][1]}, was {now_cost}"
 worst = max(diffs, key=lambda d: d[4] - d[3])
 assert (worst[1], worst[2], worst[3], worst[4]) == ("06", "0C", 2535, 4141), worst
-assert sum(1 for d in diffs if d[4] - d[3] > 0) == 8, [d for d in diffs if d[4] - d[3] <= 0]
-print(f"DEFECT dijkstra: {len(diffs)} of {runs} sampled adjacent-screen legs change cost between "
-      f"the cartridges ({reached_total} of them reachable), ALL of them with the stepladder - the "
-      f"worst is {worst[1]}->{worst[2]} at {worst[3]} frames on stock and {worst[4]} on Redux: "
-      f"{worst[4] - worst[3]:+d} frames ({(worst[4] - worst[3]) / 60.0988:.1f}s of game time) for "
-      f"the same walk")
+assert sum(1 for d in diffs if d[4] - d[3] > 0) == 14, [d for d in diffs if d[4] - d[3] <= 0]
+print(f"dijkstra: {len(diffs)} of {runs} sampled adjacent-screen legs cost differently on the two "
+      f"cartridges ({reached_total} reachable), was 9 - the 5 new ones are all without the "
+      f"stepladder and cost 5 frames. The worst is unchanged: {worst[1]}->{worst[2]} at "
+      f"{worst[3]} frames on stock and {worst[4]} on Redux, {worst[4] - worst[3]:+d} frames "
+      f"({(worst[4] - worst[3]) / 60.0988:.1f}s of game time). That number is a fact about two ROMs; "
+      f"what changed is that it is now the correct answer rather than one cartridge's leaking")
 
 # ----------------------------------------------------- two branches that cannot change an answer
 # Both of these came out of the fail-check: breaking them produced NO failure, which is only
@@ -402,37 +495,64 @@ print(f"DEAD BRANCH owroute.py:59 - the vertical guard can never fire: YS tops o
       f"The real bounds check is `cy > 21 or cx > 31` in the box loop")
 
 # (b) `walkable_tile`'s water branch, `owroute.py:40-41`. It is redundant for EVERY tile id, not
-#     merely for every position: 11 of the 16 overworld water ids are in `solid`, and the other
-#     five ($91, $94, $99, $9C, $9F) are all at or above $89, so the module's own fallback
-#     `return t < 0x89` already refuses them. Removing the branch changes `walkable_tile`'s answer
-#     for zero of the 256 ids - which is why breaking it produced no failure.
-water_kb, solid_kb = owroute._kb()[0], owroute._kb()[1]
-not_in_solid = sorted(OW_WATER_IDS - solid_kb)
-assert not_in_solid == [0x91, 0x94, 0x99, 0x9C, 0x9F], [f"{t:02X}" for t in not_in_solid]
-assert all(t >= 0x89 for t in not_in_solid), "the fallback below $89 would let these through"
+#     merely for every position - but for TWO different reasons, and which one applies now depends
+#     on the cartridge, which is why this is now measured twice.
+#
+#     Under STOCK: 11 of the 16 overworld water ids are in `solid`, and the other five ($91, $94,
+#     $99, $9C, $9F) are all at or above $89, so the module's own fallback `return t < 0x89` already
+#     refuses them. Removing the branch changes `walkable_tile`'s answer for zero of the 256 ids.
+#
+#     Under REDUX: the seeds' solid set contains NONE of the 16 water ids (it is the $D3-$DB cliff
+#     range), so all 16 are refused by the `t < 0x89` fallback instead. Same conclusion, and the
+#     conclusion does not depend on which cartridge is selected.
+#
+#     The first version of this check asserted `not_in_solid == [0x91, 0x94, 0x99, 0x9C, 0x9F]`
+#     against whatever `_kb()` happened to return - which was stock's, because the file was unstamped
+#     and every cartridge got stock's sets. It fired with all 16 listed once the stamp landed. The
+#     conclusion was right and the measurement was under-specified, which is the same lesson as
+#     `test_profile.py:136`: a number that cannot distinguish two states is not evidence.
+for label, rom, expect_not_in_solid in (("stock", STOCK, [0x91, 0x94, 0x99, 0x9C, 0x9F]),
+                                       ("redux", REDUX, sorted(OW_WATER_IDS))):
+    use(rom)
+    kb_walk, kb_solid = owroute._kb()
+    not_in_solid = sorted(OW_WATER_IDS - kb_solid)
+    assert not_in_solid == expect_not_in_solid, (label, [f"{t:02X}" for t in not_in_solid])
+    assert all(t >= 0x89 for t in not_in_solid), \
+        f"{label}: a water id below $89 would get through the fallback"
+    in_solid = sorted(OW_WATER_IDS & kb_solid)
+    assert len(in_solid) + len(not_in_solid) == len(OW_WATER_IDS), label
 
+    def walkable_no_water(t, _w=kb_walk, _s=kb_solid):
+        # `walkable_tile` minus its water branch: the water ids fall through to the same three
+        # rules every other id gets. (An earlier version of this had a stray
+        # `if t in OW_WATER_IDS: return True` in it, which asserted the OPPOSITE of the claim -
+        # that water would become walkable - and moved all 16 ids rather than none.)
+        if t in _w:
+            return True
+        if t in _s:
+            return False
+        return t < 0x89
 
-def walkable_no_water(t):
-    if t in water_kb:
-        return True
-    if t in solid_kb:
-        return False
-    return t < 0x89
+    moved_ids = [t for t in range(256) if walkable_no_water(t) != owroute.walkable_tile(t)]
+    assert moved_ids == [], (label, [f"{t:02X}" for t in moved_ids])
+    print(f"DEAD BRANCH owroute.py:40 under {label}: the water branch changes 0 of 256 tile ids - "
+          f"{len(in_solid)} of the {len(OW_WATER_IDS)} overworld water ids are already in `solid` "
+          f"and the other {len(not_in_solid)} are all at or above $89, which the module's own "
+          f"`t < 0x89` fallback refuses")
 
-
-moved_ids = [t for t in range(256) if walkable_no_water(t) != owroute.walkable_tile(t)]
-assert moved_ids == [], [f"{t:02X}" for t in moved_ids]
-print(f"DEAD BRANCH owroute.py:40 - the water branch changes no tile id at all: 11 of the 16 "
-      f"overworld water ids are already in `solid` and the other "
-      f"{', '.join(f'0x{t:02X}' for t in not_in_solid)} are all at or above $89, which the "
-      f"module's own `t < 0x89` fallback refuses. 0 of 256 classifications differ")
-
-# ------------------------------------------------------- the part a cache key cannot fix
-# 12. DEFECT: `knowledge/tiles.json` is what `walkable_tile` reads, and it says nothing about which
-#     cartridge it was learned on. Checked by walking the whole parsed document.
+# ------------------------------------------- the part a cache key CANNOT fix, now fixed by a stamp
+# 12. FIXED 2026-10-05. This was pinned as a DEFECT: `knowledge/tiles.json` is what `walkable_tile`
+#     reads and it said nothing about which cartridge it was learned on - no md5, no rom, no path
+#     anywhere in the document, checked by walking every string in it. It now carries `"md5"`, and
+#     `TileKB.save()` preserves it (testing/test_owroute_keyed.py check 3 proves that half, because
+#     a stamp `save()` drops lasts exactly as long as nobody walks anywhere).
 KB = _ROOT / "knowledge" / "tiles.json"
 doc = json.loads(KB.read_text())
-assert set(doc) == {"ow", "dg", "cl"}, sorted(doc)
+assert set(doc) == {"md5", "ow", "dg", "cl"}, sorted(doc)
+assert doc["md5"] == STOCK_MD5, (
+    f"tiles.json is stamped {doc['md5']}, not the stock cartridge it was recorded by walking. "
+    f"A stamp naming another cartridge is worse than none: it would let that cartridge's answers "
+    f"in here too.")
 
 
 def every_string(o):
@@ -449,32 +569,43 @@ def every_string(o):
 all_strings = list(every_string(doc))
 stamps = [s for s in all_strings
           if any(h in s.lower() for h in ("md5", "rom", "cartridge", "614fb3", "1334799"))]
-assert not stamps, f"tiles.json already carries a cartridge stamp: {stamps[:3]}"
-assert all(k not in doc for k in ("md5", "rom", "cartridge")), sorted(doc)
-print("DEFECT: knowledge/tiles.json carries no cartridge stamp - no md5, no rom, no path anywhere "
-      f"in its {len(all_strings)} strings, so _kb() has nothing to be keyed on")
+assert stamps == [STOCK_MD5], stamps
+print(f"knowledge/tiles.json carries a cartridge stamp: {doc['md5'][:12]}... = stock, the "
+      f"cartridge whose overworld was walked to record it. Before 2026-10-05 there were 0 such "
+      f"strings among its {len(all_strings)}")
 
-# 13. ...and the consequence: `walkable_tile` classifies every tile id identically under both
-#     cartridges, so `free()`'s difference comes entirely from `cells()` and none from the tile
-#     knowledge. A correctly-keyed `free()` would therefore still be wrong on this axis.
+# 13. ...and the consequence is gone. `walkable_tile` used to classify every one of the 256 tile ids
+#     identically under both cartridges - so `free()`'s difference came entirely from `cells()` and
+#     none from the tile knowledge, and a correctly-keyed `free()` would still have been wrong on
+#     that axis. Redux's overworld has never been walked, so it gets the SEEDS (11 walkable, 12
+#     solid) rather than stock's 47 learned and 49 learned-solid.
 use(STOCK)
-owroute._kb.cache_clear()
+getattr(owroute._kb, "cache_clear")()
 kb_stock = owroute._kb()
 tiles_stock = {t: owroute.walkable_tile(t) for t in range(256)}
 use(REDUX)
-assert owroute._kb() is kb_stock, "_kb() re-read the file for a second cartridge"
+kb_redux = owroute._kb()
+assert kb_redux is not kb_stock, "_kb() served one cartridge's knowledge to another"
 tiles_redux = {t: owroute.walkable_tile(t) for t in range(256)}
 moved = [t for t in range(256) if tiles_stock[t] != tiles_redux[t]]
-assert moved == [], f"{len(moved)} tile ids classify differently per cartridge: {moved[:8]}"
-assert len(kb_stock[0]) == 47 and len(kb_stock[1]) == 49, (len(kb_stock[0]), len(kb_stock[1]))
-assert owroute._kb.cache_info().maxsize == 1, owroute._kb.cache_info()
-assert owroute._kb.cache_info().currsize == 1, owroute._kb.cache_info()
-n_diff_free = 41
-assert len(diff_cells) == 59 and n_diff_free == 41, "the two counts must come from this run"
-print(f"_kb(): {len(kb_stock[0])} walkable and {len(kb_stock[1])} solid tile ids, cached with "
-      f"maxsize={owroute._kb.cache_info().maxsize} and one entry; walkable_tile() moves "
-      f"{len(moved)} of 256 tile ids between the cartridges - so all {n_diff_free} wrong "
-      f"walkability sets come from cells(), and adding a key to free() would fix half the problem")
+assert moved, (
+    f"walkable_tile still classifies all 256 tile ids identically under both cartridges, so the "
+    f"stamp is not reaching the classification - `free`'s key is fixed and its ANSWER is not")
+assert (len(kb_stock[0]), len(kb_stock[1])) == (47, 49), (len(kb_stock[0]), len(kb_stock[1]))
+assert (len(kb_redux[0]), len(kb_redux[1])) == (11, 12), (len(kb_redux[0]), len(kb_redux[1]))
+assert set(kb_redux[0]) == set(TileKB.SEEDS["ow"][0]) and set(kb_redux[1]) == set(TileKB.SEEDS["ow"][1]), \
+    "the fallback is not TileKB.SEEDS; it is something else, and the stamp is not the only guard"
+kb_store = store_of(owroute._kb)
+assert set(kb_store) == {(STOCK_MD5, ()), (REDUX_MD5, ())}, sorted(kb_store)
+# The 15 that move are exactly the learned-WALKABLE ids at or above $89 - see
+# testing/test_owroute_keyed.py check 9 for why the other 58 learned ids agree anyway.
+learned_only = set(kb_stock[0]) - set(TileKB.SEEDS["ow"][0])
+assert sorted(moved) == sorted(t for t in learned_only if t >= 0x89), sorted(moved)
+assert len(diff_cells) == 59, "the two cell counts must come from this run"
+print(f"_kb(): stock gets its {len(kb_stock[0])} learned walkable + {len(kb_stock[1])} learned solid "
+      f"ids, Redux gets the {len(kb_redux[0])} seeds + {len(kb_redux[1])} seeded solid, and "
+      f"walkable_tile() moves {len(moved)} of 256 tile ids between them - was 0. Both caches are "
+      f"keyed on the md5, and neither can hand the other's knowledge over")
 
 # ----------------------------------------------------------------- the unconditional half
 # 14. Everything above needed a second real cartridge. This does not: stock with ONE BYTE flipped
@@ -495,24 +626,35 @@ for room in ROOMS:
     if owroute.free(room, False) != truth(room, False):
         np_free += 1
 assert np_free == 0, (np_free, "PATCHED's own pass must agree with itself - this is the control")
+patched_free = {room: owroute.free(room, False) for room in ROOMS}
 use(STOCK)
+stock_only_pass = {room: owroute.free(room, False) for room in ROOMS}
+patched_store = store_of(owroute.free)
+use(PATCHED, clear=False)                          # change NOTHING but the cartridge
 for room in ROOMS:
     owroute.free(room, False)
-j1 = owroute.free.cache_info()
-use(PATCHED, clear=False)
-for room in ROOMS:
-    owroute.free(room, False)
-j2 = owroute.free.cache_info()
-assert j2.misses == j1.misses == len(ROOMS) and j2.currsize == j1.currsize, (j1, j2)
-assert j2.hits - j1.hits == len(ROOMS), (j1, j2)
+# The synthetic cartridge now gets its own 128 entries rather than hitting stock's, and every
+# answer it gets is its own decode. Before the fix: 128 hits, 0 misses, 128 wrong answers.
+assert {PATCHED_MD5, STOCK_MD5} <= {k[0] for k in patched_store}, sorted({k[0] for k in patched_store})
 crossed = sum(1 for room in ROOMS if owroute.free(room, False) != truth(room, False))
-print(f"same defect, no second cartridge needed: a stock copy with byte ${at:X} flipped "
+assert crossed == 0, (
+    f"{crossed} of {len(ROOMS)} answers under a warm stock cache disagree with PATCHED's own "
+    f"decode. No second cartridge needed to see this: stock with one byte flipped in the column "
+    f"directory is a different md5 and a different decode of every screen.")
+differ = sum(1 for room in ROOMS if patched_free[room] != stock_only_pass[room])
+assert differ, (
+    f"the flipped cartridge's walkability is identical to stock's on all {len(ROOMS)} screens, so "
+    f"this half of the file cannot tell a keyed cache from an unkeyed one. Either the byte at "
+    f"${at:X} no longer changes the decode, or the cache key does not reach it.")
+print(f"same check, no second cartridge needed: a stock copy with byte ${at:X} flipped "
       f"(md5 {PATCHED_MD5[:8]}..., unrecognised, so stock geometry) disagrees with stock on "
-      f"{crossed} of {len(ROOMS)} walkability sets, and under a warm stock cache all "
-      f"{j2.hits - j1.hits} of its questions are served from stock's entries - while with the "
-      f"cache cleared it agrees with itself on all {len(ROOMS)} (control)")
+      f"{differ} of {len(ROOMS)} walkability sets, and under a warm stock cache all "
+      f"{len(ROOMS)} of its questions now miss and answer from its own entries - was "
+      f"{len(ROOMS)} hits and {crossed} wrong answers - while with the cache cleared it agreed "
+      f"with itself on all {len(ROOMS)} (control)")
 
 use(STOCK)
-print("owmap.cells is keyed on the cartridge and free() is not: 41 of 128 screens answered with "
-      "stock's walkability under Redux, and tiles.json has no stamp to key on either. "
-      "all checks passed")
+print("free() and _kb() are keyed on the cartridge and knowledge/tiles.json names the cartridge it "
+      "was learned on: 0 of 128 screens answered with stock's walkability under Redux (was 41), "
+      "0 of 120 sampled legs served from stock's entries, and a cartridge with no walk of its own "
+      "gets the seeds rather than another cartridge's learning. all checks passed")

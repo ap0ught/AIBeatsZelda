@@ -20,6 +20,10 @@ from .emulator import BizHawk, State, HARNESS_DIR
 from . import ram
 
 KB_PATH = HARNESS_DIR / "knowledge" / "tiles.json"
+# The key in that file naming the cartridge its answers were learned on. Present since 2026-10-05;
+# before it the file carried no provenance at all, which is how a second cartridge came to inherit
+# stock's learned walkability (HANDOVER F2, testing/test_owroute_keyed.py).
+KB_STAMP_KEY = "md5"
 
 PLAY_TOP = 64
 COLS, ROWS = 32, 22           # 8x8 cells
@@ -101,11 +105,20 @@ class TileKB:
     def __init__(self, path: Path = KB_PATH):
         self.path = path
         self.ctx = {c: {"walkable": set(w), "solid": set(s), "evidence": {}} for c, (w, s) in self.SEEDS.items()}
+        # Which cartridge these answers were learned on. This file is a record of blocked steps in
+        # particular rooms, so it describes ONE cartridge's overworld, and `zelda/owroute.py` reads
+        # the stamp to decide whether it may use the sets. An unstamped file (before 2026-10-05) or
+        # a stamp naming another cartridge means the sets are somebody else's.
+        self.md5: str | None = None
         if path.exists():
             d = _read_json(path)
             if "walkable" in d:                     # old single-context file: it was all overworld
                 d = {"ow": d}
+            stamp = d.get(KB_STAMP_KEY)
+            self.md5 = stamp if isinstance(stamp, str) else None
             for c, v in d.items():
+                if not isinstance(v, dict):
+                    continue                         # the stamp is a string, not a context
                 k = self.ctx.setdefault(c, {"walkable": set(), "solid": set(), "evidence": {}})
                 k["walkable"] |= set(v.get("walkable", []))
                 k["solid"] |= set(v.get("solid", []))
@@ -126,8 +139,16 @@ class TileKB:
                     mine = self.ctx[c]
                     mine["walkable"] |= {x for x in v.get("walkable", []) if x not in mine["solid"]}
                     mine["solid"] |= {x for x in v.get("solid", []) if x not in mine["walkable"]}
-            _write_json(self.path, {c: {"walkable": sorted(v["walkable"]), "solid": sorted(v["solid"]),
-                                        "evidence": v["evidence"]} for c, v in self.ctx.items()})
+            out = {c: {"walkable": sorted(v["walkable"]), "solid": sorted(v["solid"]),
+                       "evidence": v["evidence"]} for c, v in self.ctx.items()}
+            # The stamp goes back out. `save()` rebuilds the whole document from `self.ctx`, so a
+            # stamp it did not carry would be dropped the first time any scout learned a tile -
+            # and learning a tile is the only thing this file is for. It is written from what was
+            # READ, not from the active cartridge: this class is the live navigator's knowledge base
+            # and must not quietly re-stamp another cartridge's answers as its own.
+            if self.md5:
+                out = {KB_STAMP_KEY: self.md5, **out}
+            _write_json(self.path, out)
 
     @property
     def walkable(self) -> set:

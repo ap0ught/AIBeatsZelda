@@ -14,10 +14,10 @@ caves that were verified by screenshot: 0x47 (burn) and 0x2C (bomb).
 
 ## See also
 
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 - [`probe_sword.py`](probe_sword.md)
 - [`probe_old_man.py`](probe_old_man.md)
 - [`probe_hc47.py`](probe_hc47.md)
-- [`probe_ending.py`](probe_ending.md)
 
 ---
 

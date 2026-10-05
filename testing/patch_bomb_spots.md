@@ -16,10 +16,10 @@ beside the doorway (facing along the wall, the bomb lands on the same square).
 
 ## See also
 
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 - [`probe_sword.py`](probe_sword.md)
 - [`probe_old_man.py`](probe_old_man.md)
 - [`probe_hc47.py`](probe_hc47.md)
-- [`probe_hc.py`](probe_hc.md)
 
 ---
 

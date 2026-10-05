@@ -14,10 +14,10 @@ Re-validate hc_cave_policy on 0x47 (burn) after squaring up exactly on the spot.
 
 ## See also
 
+- [`test_owroute_keyed.py`](test_owroute_keyed.md)
 - [`probe_sword.py`](probe_sword.md)
 - [`probe_old_man.py`](probe_old_man.md)
 - [`probe_hc.py`](probe_hc.md)
-- [`probe_ending.py`](probe_ending.md)
 
 ---
 
