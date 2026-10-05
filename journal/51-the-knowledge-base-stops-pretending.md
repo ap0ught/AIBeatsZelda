@@ -208,18 +208,46 @@ Two things were already broken, and both are the kind that survives because the 
 **And I caused one.** Writing the test, I ran `./zelda.sh milestone1` in a dry run that only
 guarded `verify` and `watch`, and it **launched BizHawk and replayed 1,463 frames**. This suite is
 emulator-free by definition. The guard is now one `case` over every name in the catalogue, it runs
-**after** resolution so a dry run prints a real command, and it **returns**. `testing/test_zelda_keys.py`
-asks all ten menu keys with `ZELDA_BIZHAWK_DIR=/nonexistent-bizhawk` and asserts the **exit code**,
-not the banner - a key that prints "DRY RUN would execute" and then runs anyway passes a banner
-test, and that is the exact trapdoor. The stray `logs/milestone1.*` and `states/milestone1_end.State`
-were restored with `git checkout`.
+**after** resolution so a dry run prints a real command, and it **returns**.
+`testing/test_zelda_keys.py` asks all ten menu keys with `ZELDA_BIZHAWK_DIR=/nonexistent-bizhawk`
+and asserts the **exit code**, not the banner - a key that prints "DRY RUN would execute" and then
+runs anyway passes a banner test, and that is the exact trapdoor. The stray `logs/milestone1.*` and
+`states/milestone1_end.State` were restored with `git checkout`.
+
+`fullgame` and `watch` bypass `run_one` and detach themselves, so they need their own guard: under
+a dry run `confirm` reads EOF, answers no, and prints "cancelled." - which is not a dry run, it is a
+key that quietly does nothing under test.
 
 ## Verified, not assumed
 
 - `python3 testing/run_all.py` -> **`collected 28   passed 28   failed 0`**
 - `python3 testing/make_doc.py --check --all` -> **`compared 219 docs ... 0 drifted`**
-- **`./zelda.sh dragon` replays 60,589 frames -> `MATCH 575771d9bd7ca936b157d6c6f5d9ae43aa5e9331`**,
-  the run this phase was about, end to end through the new key. ~7 min wall.
+- **`./zelda.sh dragon` -> `MATCH 575771d9bd7ca936b157d6c6f5d9ae43aa5e9331`**, 60,589 frames,
+  end to end through the new key. ~7 min wall.
+- **`./zelda.sh verify` -> `MATCH 3115e31ff1a9b16e732160f81fe478a5052668ff`**, 136,526 frames -
+  the key that had **never run at all** before this. ~16 min wall.
+
+### Two environment facts, so nothing here is blamed on a diff
+
+**A different project was launching BizHawk from a systemd user unit during the first run6 attempt.**
+`magician-nes/tools/bizhawk/run.sh`, seconds apart, 5-7 instances at a time, all out of the SAME
+`BizHawk-2.11.1-win-x64` directory this harness uses. That run died in
+`emulator.py:305 self._rf.readline()` with `TimeoutError` after the bridge stopped answering - which
+is what contention for a shared emulator looks like, and is `journal/47`'s "the emulator was running
+without me" in its purest form: the process was up, the window was there, and nothing was serviced.
+
+Not attributed to my change because it was measured to be environmental: the unmodified `ce2b29e`
+replay in a pristine worktree steps 200 frames to the **same** fingerprint `e600ca21...` as the
+patched tree, and both run6 attempts that failed had a live competitor while the attempt that
+succeeded did not.
+
+**The first run6 attempt also died because my `timeout 800` was too short.** run6 is 2.25x the dragon
+run and the dragon run takes ~7 min, so 800 s was never going to hold it. No traceback, just the
+SIGTERM. The successful attempt had a 2400 s budget. *A timeout is not a test result.*
+
+**Emulator runs and the test suite do not mix.** `testing/run_all.py` is emulator-free and stays
+that way; the two replays above were run by hand, and `testing/test_zelda_keys.py` asserts that
+nothing in it launches one.
 
 ## Two mistakes of my own, recorded because they cost time and will cost it again
 
@@ -293,6 +321,10 @@ fail-safe direction it is. The first run of the rewritten file failed on it.
    have the same "documented command broken, number key works" shape. Only `zelda.sh` is guarded.
 7. **`knowledge/ow_legs.json`, `segment_list.txt`, the 582 `states/*.State`** are all recorded off
    stock and all unstamped. `tiles.json` and `rooms.json` are stamped; the rest are not.
+8. **Whether `magician-nes` should be pointed at its own BizHawk.** It shares this harness's
+   `BizHawk-2.11.1-win-x64`, launches from a systemd user unit, and took a 136,526-frame replay down
+   with it. Two projects, one emulator directory, and no lock either of them takes. This is
+   `FINDINGS` §3.2's shape one level up.
 
 **The rule left behind.** *Derive it, or say which number you measured.* The lattice was a constant
 that turned out to be arithmetic; the "phase 3" hypothesis was arithmetic that was never done; the
