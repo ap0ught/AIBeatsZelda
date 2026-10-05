@@ -33,7 +33,7 @@ from pathlib import Path
 from . import owmap
 from . import profile as _profile
 from .overworld import (box_cells, water_bridges, room_ys, TileKB,
-                           OW_WATER_IDS, PLAY_TOP, ROWS, BOX_BOT)
+                        OW_WATER_IDS, PLAY_TOP, ROWS, BOX_BOT)
 
 HARNESS = Path(__file__).resolve().parent.parent
 STEP = 8 / 1.5                 # frames per 8 px at Link's walking speed
