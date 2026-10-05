@@ -82,13 +82,24 @@ assert [k for k, _ in info("t.py", "emu.save_inputs('r')\n")["writes"]] == ["log
 assert make_doc.analyse("def (:\n", "broken.py", None)["drives"] is False
 
 # 4. The gate's scope is git's, not the disk's - and that is the fix, asserted by running it.
+#
+# F10, and it is fixed rather than worked around. This used to carry a precondition that some
+# script on disk was untracked - `stray = on_disk - tracked; assert stray` - on the reasoning that
+# "this test is only meaningful while some script on disk is untracked; if the tree is clean, skip
+# rather than assert nothing". Two things were wrong with that. It asserted an accident of the
+# working tree rather than a property of the code, so it went red the moment `testing/` was fully
+# committed - which is the state it is in now, and which is the state the tree is supposed to reach.
+# And it was redundant: the block below creates its own untracked script and asserts everything the
+# precondition was standing in for. The precondition has been replaced by the property it was
+# approximating - this file manufactures the condition it needs, so it is true by construction on
+# every clone and in every working state.
 tracked = make_doc.tracked_scripts()
 assert tracked, "git should know about testing/*.py in this repo"
 assert "make_doc.py" in tracked, "the generator itself must be tracked"
-on_disk = {p.name for p in Path("testing").glob("*.py")}
-stray = on_disk - tracked
-assert stray, ("this test is only meaningful while some script on disk is untracked; if the tree is "
-               "clean, skip rather than assert nothing")
+# every script the generator will check is a script git knows about. This is the direction that
+# matters: the gate must never police a file nobody is committing.
+assert not (tracked - {p.name for p in Path("testing").glob("*.py")}), \
+    sorted(tracked - {p.name for p in Path("testing").glob("*.py")})
 
 # an untracked script with no doc: not drift
 with tempfile.TemporaryDirectory() as td:
