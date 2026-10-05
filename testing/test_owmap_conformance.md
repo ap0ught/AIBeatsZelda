@@ -44,6 +44,24 @@ So a Redux geometry fix does not silently improve anything: it fails this file, 
 which rooms changed, and the constants here get edited deliberately. A regression fails
 it too. Both directions are caught; neither is dressed up.
 
+## THE REDUX GEOMETRY ROW LANDED 2026-10-05, AND IT DID NOT MOVE A NUMBER HERE
+
+That device has now fired once, which is how it is supposed to be used. The row
+(`zelda/profile.py`'s `GEOMETRY`, HANDOVER section 5 blocker 2) is a **deliberate no-op on
+the decode**: all seven `Geometry` offsets are already correct for Redux, verified against
+upstream's own `%org` directives, so `matched` flipped to True and `exact` stayed at 53.
+Every constant below is unchanged and re-verified just now. `testing/test_geometry_redux.py`
+asserts the no-op over all 128 screens and all 90,112 cells rather than trusting that
+sentence.
+
+Which is the whole lesson of `journal/50`, and the reason this list is pinned rather than
+chased: **the decoder was never what was wrong.** 45 screens were wrong because
+`knowledge/rooms.json` was recorded by walking *stock's* overworld while Redux genuinely
+changed 52 of the 128 layout descriptors and square `$0C`. Fixing the decoder until it
+agreed with a knowledge base recorded off a different overworld would have produced a
+harness that is confidently wrong. The milestone is not 98/98; it is walking Redux's
+overworld once to write `knowledge/rooms_redux.json`, and re-running `check()` against that.
+
 **A green run of this file does NOT mean Redux works.** It means: stock is perfect, and
 Redux is exactly as broken as it was on 2026-10-02 in a way that has not changed since.
 The printed banner says so on every run, and the docstring you are reading says so.
@@ -83,6 +101,17 @@ Run:  python3 testing/test_owmap_conformance.py
 ## What it touches
 
 - nothing at runtime; it exists to be read, or to be applied once
+
+## Why this still matters
+
+Cited by production code. These comments are where the numbers came from,
+so if this script's method is wrong, the constant is wrong too:
+
+- ``zelda/profile.py`:110` - # decoder is not. testing/test_owmap_conformance.py pins all 45 failing screens; this file asserts
+
+## See also
+
+- [`test_geometry_redux.py`](test_geometry_redux.md)
 
 ---
 

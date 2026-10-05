@@ -398,12 +398,28 @@ assert dead_rows(profile.GEOMETRY, VISIBLE) == [], (
     f"{dead_rows(profile.GEOMETRY, VISIBLE)}. This is exactly what a typo in a future "
     f"Redux row's md5 looks like from inside the process - the row is there, the engine "
     f"still decodes with stock geometry, and nothing says so.")
-assert len(profile.GEOMETRY) == 1, (
-    f"profile.GEOMETRY now has {len(profile.GEOMETRY)} rows: {sorted(profile.GEOMETRY)}. "
-    f"The Redux row is expected to land here; when it does, this file's section 7 and "
-    f"testing/test_owmap_conformance.py section C both have to be re-measured.")
+# THE REDUX ROW LANDED 2026-10-05, so this used to read `assert len(profile.GEOMETRY) == 1` with
+# the message "the Redux row is expected to land here; when it does, this file's section 7 and
+# testing/test_owmap_conformance.py section C both have to be re-measured". It fired. Both were
+# re-measured, and neither number moved, which is the measured fact and not luck: all seven
+# `Geometry` offsets are already correct for Redux, so the row is a no-op on the decode.
+# `testing/test_geometry_redux.py` asserts that no-op over all 128 screens.
+assert len(profile.GEOMETRY) == 2, (
+    f"profile.GEOMETRY holds {len(profile.GEOMETRY)} rows: {sorted(profile.GEOMETRY)}. Two are "
+    f"expected - stock and Redux - and a third means another cartridge has been added. Say here "
+    f"which, and re-measure section 7 and testing/test_owmap_conformance.py section C.")
+STOCK_KEY = VERIFIED_ROM_MD5
+REDUX_KEY = "1334799bc86881f14d2d19f178af2600"
+assert set(profile.GEOMETRY) == {STOCK_KEY, REDUX_KEY}, sorted(profile.GEOMETRY)
+# Both rows are the stock geometry, which is why the decode did not move. Asserted rather than
+# assumed: a future edit that gives Redux its own offsets has to change this line deliberately.
+assert profile.GEOMETRY[REDUX_KEY] == profile.GEOMETRY[STOCK_KEY], (
+    "Redux's row is no longer identical to stock's. Every pinned number in "
+    "testing/test_owmap_conformance.py section C and in section 7 below was measured with them "
+    "identical, so one of those files has to be re-measured before this passes quietly.")
 print(f"3.  dead_rows(profile.GEOMETRY, {len(VISIBLE)} visible md5s) = [] - no row is "
-      f"dead today; GEOMETRY holds {len(profile.GEOMETRY)} row, the stock one")
+      f"dead today; GEOMETRY holds {len(profile.GEOMETRY)} rows (stock and Redux), identical "
+      f"field for field, which is why the Redux decode did not move when the row landed")
 
 # 3b. ... and the rule FIRES on a planted typo, in both directions the next phase can make
 #     it. `mangle` changes one hex character, which is what a mistyped md5 actually is.

@@ -28,7 +28,9 @@ Every cache here is keyed on the md5.
 ## Geometry is per-md5, and an unknown cartridge falls back rather than refusing
 
 `GEOMETRY` is keyed by md5, because that is the shape that supports a second cartridge
-without touching anything else. There is one entry, for stock Rev 1.
+without touching anything else. There are two entries: stock Rev 1, and Zelda 1 Redux - whose row
+is a deliberate no-op on the decode, so that `matched` is True and the misleading banner stops.
+`testing/test_geometry_redux.py` asserts that no-op over all 128 screens rather than asserting it.
 
 An **unknown** cartridge deliberately falls back to the stock geometry with
 `matched=False` set, and still decodes. That is not a gap, it is the point of doing 0a
@@ -84,9 +86,33 @@ class Geometry:
     room_stride: int = 0x80
 
 
-# One entry. A second cartridge adds a row here and nothing else changes shape.
+# Two rows. A second cartridge adds a row here and nothing else changes shape.
+#
+# The Redux row is a **deliberate no-op on the decode** and that is the measured fact, not a guess:
+# all nine fields carry the same offsets as stock's, verified against upstream's own `%org`
+# directives (`overworld_screens.asm:20` `$9D0F,6` is `ow_col_dir`; `:44` `$9418,5` is `ow_layouts`;
+# `:897` `$A97C,5` is `ow_squares`). Upstream's comments spell the offsets the OTHER way round -
+# `0x10 + (org - $8000) + bank * $4000` - so `%org($9D0F,6)` is annotated `0x19D1F` here and
+# `$19D0F` in this file. Same address; a diff comparing the two spellings reports a spurious
+# 16-byte offset on every table. journal/50 records the third time this cost time.
+#
+# So the row buys two things and changes no bytes:
+#   * `Profile.matched` is True for Redux rather than False, and
+#   * `describe()` stops printing `UNRECOGNISED, stock geometry` on every Redux run. That banner
+#     is currently FALSE for Redux - it reports a correct decode as a fallback decode, and it will
+#     do so for every gate and every error message until this row exists. A note that is wrong
+#     every time it fires is worse than no note.
+#
+# What the row does NOT buy, and the distinction matters: **matched is not "decodes correctly".** It
+# says the offsets are right, which is about WHERE things are, not WHAT they say. `check()` still
+# returns 53 of 98 on Redux, because `knowledge/rooms.json` was recorded by walking stock's
+# overworld and 52 of the 128 layout descriptors genuinely changed. The oracle is stale and the
+# decoder is not. testing/test_owmap_conformance.py pins all 45 failing screens; this file asserts
+# all 128 screens decode byte-identically with and without the row, which is what "no-op" has to
+# mean before anyone believes it.
 GEOMETRY: dict[str, Geometry] = {
     VERIFIED_ROM_MD5: Geometry(),
+    "1334799bc86881f14d2d19f178af2600": Geometry(),      # Zelda 1 Redux, ported to PRG1
 }
 
 

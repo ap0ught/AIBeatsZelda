@@ -42,6 +42,24 @@ So a Redux geometry fix does not silently improve anything: it fails this file, 
 which rooms changed, and the constants here get edited deliberately. A regression fails
 it too. Both directions are caught; neither is dressed up.
 
+## THE REDUX GEOMETRY ROW LANDED 2026-10-05, AND IT DID NOT MOVE A NUMBER HERE
+
+That device has now fired once, which is how it is supposed to be used. The row
+(`zelda/profile.py`'s `GEOMETRY`, HANDOVER section 5 blocker 2) is a **deliberate no-op on
+the decode**: all seven `Geometry` offsets are already correct for Redux, verified against
+upstream's own `%org` directives, so `matched` flipped to True and `exact` stayed at 53.
+Every constant below is unchanged and re-verified just now. `testing/test_geometry_redux.py`
+asserts the no-op over all 128 screens and all 90,112 cells rather than trusting that
+sentence.
+
+Which is the whole lesson of `journal/50`, and the reason this list is pinned rather than
+chased: **the decoder was never what was wrong.** 45 screens were wrong because
+`knowledge/rooms.json` was recorded by walking *stock's* overworld while Redux genuinely
+changed 52 of the 128 layout descriptors and square `$0C`. Fixing the decoder until it
+agreed with a knowledge base recorded off a different overworld would have produced a
+harness that is confidently wrong. The milestone is not 98/98; it is walking Redux's
+overworld once to write `knowledge/rooms_redux.json`, and re-running `check()` against that.
+
 **A green run of this file does NOT mean Redux works.** It means: stock is perfect, and
 Redux is exactly as broken as it was on 2026-10-02 in a way that has not changed since.
 The printed banner says so on every run, and the docstring you are reading says so.
@@ -524,15 +542,24 @@ assert redux_md5 != stock_md5, "the two cartridges are the same file"
 rx = decode_in(REDUX)
 assert rx["md5"] == redux_md5, f"the driver read {rx['md5']}, not the ROM it was pointed at"
 assert rx["md5"] != ctl["md5"], "the two subprocesses decoded the same cartridge"
-assert rx["matched"] == "no", (
-    f"Redux is not in profile.GEOMETRY, so it must decode with the stock geometry and say "
-    f"so: matched={rx['matched']!r}. When the Redux geometry row lands, this assert fires - "
-    f"that is the intended signal, and it is also a chance to notice that nothing in "
-    f"production reads `matched`.")
+# The Redux geometry row LANDED 2026-10-05 (HANDOVER section 5 blocker 2). This assert used to
+# require `matched == "no"` and its message said "when the Redux geometry row lands, this assert
+# fires - that is the intended signal". It fired, and it fired on exactly the right thing.
+#
+# What did NOT move is the decode: all seven `Geometry` offsets are the same for Redux as for stock,
+# verified against upstream's own `%org` directives, so the row is a deliberate no-op. The 53 of 98
+# below are unchanged and the 45 failing screens are unchanged, which is the point - a matched row
+# says the offsets are right, not that the knowledge base is. `testing/test_geometry_redux.py`
+# asserts that no-op over all 128 screens rather than taking this comment's word for it.
+assert rx["matched"] == "yes", (
+    f"Redux has its own GEOMETRY row and is decoding with the stock geometry instead: "
+    f"matched={rx['matched']!r}, ow_col_dir ${rx['col_dir']:05X}. Either the row is gone or "
+    f"resolve() is handing back the fallback while reporting a match, which is the worst of both.")
 assert rx["col_dir"] == ctl["col_dir"] == 0x19D0F, (
-    f"Redux is still being decoded with the STOCK column directory ${ctl['col_dir']:05X} "
-    f"(read ${rx['col_dir']:05X}). That is the fallback, and it is why the 45 screens below "
-    f"are wrong - see testing/test_geometry_fallback.py for the byte-level diff.")
+    f"Redux's matched geometry has a different ow_col_dir from stock's: ${rx['col_dir']:05X} "
+    f"against ${ctl['col_dir']:05X}. They were verified as the SAME offset against upstream's "
+    f"%org directives, so this means the row moved something it should not have - re-read "
+    f"testing/test_geometry_redux.py check 1, which pins all nine fields.")
 assert rx["n"] == 98, f"Redux compared {rx['n']} screens, not 98 - the knowledge base is the " \
                      f"same file, so this means check()'s filter changed"
 
