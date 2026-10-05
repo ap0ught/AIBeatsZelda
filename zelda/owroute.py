@@ -32,7 +32,8 @@ from pathlib import Path
 
 from . import owmap
 from . import profile as _profile
-from .overworld import box_cells, water_bridges, TileKB, OW_WATER_IDS
+from .overworld import (box_cells, water_bridges, room_ys, TileKB,
+                           OW_WATER_IDS, PLAY_TOP, ROWS, BOX_BOT)
 
 HARNESS = Path(__file__).resolve().parent.parent
 STEP = 8 / 1.5                 # frames per 8 px at Link's walking speed
@@ -43,7 +44,7 @@ HILLS_NORTH = 967              # 0x1B up four times into 0x0B: measured (hills_1
 RAFT = 420                     # a raft ride, dock to landing
 
 XS = range(0, 241, 8)
-YS = range(61, 222, 8)
+YS = room_ys()          # derived from PLAY_TOP/BOX_TOP/BOX_BOT - see overworld.room_ys()
 
 
 @_profile.keyed_cache
@@ -89,7 +90,7 @@ def free(room: int, ladder: bool) -> frozenset:
     out = set()
     for x in XS:
         for y in YS:
-            if y + 19 > 64 + 176:
+            if y + BOX_BOT > PLAY_TOP + ROWS * 8:
                 continue
             ok = True
             for cy, cx in box_cells(x, y):

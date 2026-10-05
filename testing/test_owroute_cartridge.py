@@ -482,17 +482,35 @@ print(f"dijkstra: {len(diffs)} of {runs} sampled adjacent-screen legs cost diffe
 # interesting if it is written down, because "the break did not fire" and "the break was wrong"
 # look identical in a log.
 #
-# (a) `free()`'s vertical guard, `owroute.py:58-59`: `if y + 19 > 64 + 176: continue`. YS is
-#     `range(61, 222, 8)`, so its largest y is 221, and 221 + 19 == 240 == 64 + 176. The guard is
-#     `240 > 240`: False. It cannot execute, for any y in the range, on any cartridge. The real
-#     bounds check is the `if cy > 21 or cx > 31` inside the box loop, which does fire.
-assert max(owroute.YS) == 221 and 221 + 19 == 64 + 176, (max(owroute.YS), 221 + 19)
-assert all(y + 19 <= 64 + 176 for y in owroute.YS), [y for y in owroute.YS if y + 19 > 240]
+# (a) `free()`'s vertical guard. It reads `if y + BOX_BOT > PLAY_TOP + ROWS * 8: continue`, which
+#     used to be `if y + 19 > 64 + 176` - same test, but now derived rather than typed in twice
+#     (`testing/test_lattice_phase.py` is where the derivation is established). YS tops out at 221
+#     and 221 + 19 == 240 == 64 + 176, so the guard is the test `240 > 240`: False. It cannot
+#     execute for any y in the range, on any cartridge. The real bounds check is the
+#     `if cy > 21 or cx > 31` inside the box loop, which does fire.
+#
+#     Checked against the module's own constants rather than the literals, because the point is that
+#     the guard and the lattice agree - and if someone changes one of them, a check written with
+#     `19` and `64` here would keep passing while the code it is about moved.
+from zelda.overworld import BOX_BOT, PLAY_TOP, ROWS      # noqa: E402
+
+BOTTOM = PLAY_TOP + ROWS * 8
+assert BOTTOM == 240, BOTTOM
+assert max(owroute.YS) == 221 and 221 + BOX_BOT == BOTTOM, (max(owroute.YS), 221 + BOX_BOT, BOTTOM)
+assert all(y + BOX_BOT <= BOTTOM for y in owroute.YS), [y for y in owroute.YS if y + BOX_BOT > BOTTOM]
 assert len(list(owroute.YS)) == 21 and len(list(owroute.XS)) == 31, (len(list(owroute.YS)),
                                                                   len(list(owroute.XS)))
-print(f"DEAD BRANCH owroute.py:59 - the vertical guard can never fire: YS tops out at "
-      f"{max(owroute.YS)}, {max(owroute.YS)} + 19 == 64 + 176, so the test is {240} > {240}. "
-      f"The real bounds check is `cy > 21 or cx > 31` in the box loop")
+# and the guard's own source really is that test, so "dead" is about the code as written rather
+# than about an assumption about it
+import inspect                                          # noqa: E402
+
+guard_line = next(l.strip() for l in inspect.getsource(owroute.free).splitlines()
+                  if "BOX_BOT > PLAY_TOP" in l)
+assert guard_line == f"if y + BOX_BOT > PLAY_TOP + ROWS * 8:", guard_line
+print(f"DEAD BRANCH - the vertical guard can never fire: YS tops out at {max(owroute.YS)}, "
+      f"{max(owroute.YS)} + BOX_BOT {BOX_BOT} == PLAY_TOP {PLAY_TOP} + ROWS {ROWS}*8 == {BOTTOM}, "
+      f"so the test is {BOTTOM} > {BOTTOM}. The real bounds check is `cy > 21 or cx > 31` in the "
+      f"box loop")
 
 # (b) `walkable_tile`'s water branch, `owroute.py:40-41`. It is redundant for EVERY tile id, not
 #     merely for every position - but for TWO different reasons, and which one applies now depends

@@ -118,12 +118,12 @@ def floor_spot(emu, want: tuple[int, int] = (124, 141)) -> tuple[int, int] | Non
     does not change shape while the head is being picked up - nothing in it is pushed, bombed or
     unlocked - so a per-room answer is not a stale one.
     """
-    from .overworld import Screen, TileKB, snap, set_phase
+    from .overworld import Screen, TileKB, snap, set_phase, ROOM_Y_PHASE
     s = emu.state()
     key = (s.level, s.room)
     if key in _FLOOR:
         return _FLOOR[key]
-    set_phase(s.y if s.mode == 9 else 5)
+    set_phase(s.y if s.mode == 9 else ROOM_Y_PHASE)
     sc = Screen(emu, TileKB())
     sc.use(s)
     best = None

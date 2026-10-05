@@ -25,9 +25,34 @@ KB_PATH = HARNESS_DIR / "knowledge" / "tiles.json"
 # stock's learned walkability (HANDOVER F2, testing/test_owroute_keyed.py).
 KB_STAMP_KEY = "md5"
 
-PLAY_TOP = 64
+PLAY_TOP = 64                 # where the playfield starts, below the status bar
 COLS, ROWS = 32, 22           # 8x8 cells
+# Link's body box, in px relative to his RAM y. `box_cells` and `legal` used these as literals (3
+# and 19) in four places, and the room lattice is a function of them - see `room_ys()`. Named
+# because the router derives its lattice from all three and a wrong answer here would be a
+# confidently wrong lattice rather than an obvious one.
+BOX_TOP = 3                   # RAM y to the top of the 16x16 box
+BOX_BOT = 19                  # RAM y to the bottom of it
 DIRS = {"Up": (0, -8), "Down": (0, 8), "Left": (-8, 0), "Right": (8, 0)}
+
+
+def room_ys() -> range:
+    """The y values Link can stand on in a room, on the 8 px collision lattice.
+
+    Link's box top is `y + BOX_TOP`, and the playfield's first row begins at `PLAY_TOP`, so the
+    box top lands on a row boundary when `y + BOX_TOP - PLAY_TOP` is a multiple of 8. That fixes
+    the phase as `(PLAY_TOP - BOX_TOP) % 8` - which is 5 - and the last usable y as the last one
+    whose box bottom still clears the playfield.
+
+    `zelda/owroute.py` used to write `range(61, 222, 8)` literally. It is character-for-character
+    the same list, and the phase 5 was a consequence of where the playfield begins rather than a
+    separate constant - see `testing/test_lattice_phase.py`, which derives it and refutes the
+    "Redux's start y is 51 so the phase is 3" reading at the same time.
+    """
+    return range(PLAY_TOP - BOX_TOP, PLAY_TOP + ROWS * 8 - BOX_BOT + 1, 8)
+
+
+ROOM_Y_PHASE = room_ys().start % 8     # 5
 
 ENEMY_NAMES = {
     0x01: "Blue Lynel", 0x02: "Red Lynel", 0x03: "Blue Moblin", 0x04: "Red Moblin", 0x05: "Blue Goriya",
@@ -284,7 +309,7 @@ def read_room_item(emu: BizHawk) -> tuple[int, int, int] | None:
 
 def box_cells(x: int, y: int) -> list[tuple[int, int]]:
     """8x8 cells covered by Link's body box at RAM position (x, y)."""
-    top = y + 3 - PLAY_TOP
+    top = y + BOX_TOP - PLAY_TOP
     out = []
     for cy in range(top // 8, (top + 15) // 8 + 1):
         for cx in range(x // 8, (x + 15) // 8 + 1):
@@ -341,7 +366,7 @@ LOCKED_DOOR_IDS = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,   # east/west
 
 def legal(cells, kb: TileKB, x: int, y: int, optimistic: bool = False, extra: set | None = None,
           cells_ok: set | None = None) -> bool:
-    if x < 0 or x > 240 or y + 3 < PLAY_TOP or y + 19 > PLAY_TOP + 176:
+    if x < 0 or x > 240 or y + BOX_TOP < PLAY_TOP or y + BOX_BOT > PLAY_TOP + 176:
         return False
     for cy, cx in box_cells(x, y):
         t = cells[cy][cx]
@@ -408,7 +433,7 @@ class Screen:
     def blocked(self, s, x: int, y: int) -> int | None:
         """The tile id that stops Link standing at (x, y), or None if he may stand there."""
         self.use(s)
-        if x < 0 or x > 240 or y + 3 < PLAY_TOP or y + 19 > PLAY_TOP + 176:
+        if x < 0 or x > 240 or y + BOX_TOP < PLAY_TOP or y + BOX_BOT > PLAY_TOP + 176:
             return -1                       # off the playfield: the wall is the screen edge
         for cy, cx in box_cells(x, y):
             t = self.cells[cy][cx]
@@ -462,7 +487,7 @@ class Screen:
         return None
 
     def _solid_cell(self, x: int, y: int) -> int | None:
-        cy, cx = (y + 3 - PLAY_TOP) // 8, x // 8
+        cy, cx = (y + BOX_TOP - PLAY_TOP) // 8, x // 8
         if not (0 <= cy < ROWS and 0 <= cx < COLS):
             return -1
         t = self.cells[cy][cx]
@@ -480,7 +505,8 @@ class Screen:
         self.cells = read_cells(self.emu)         # the pattern just changed under us
 
 
-Y_PHASE = [5]     # Link's y is 5 mod 8 in rooms; cellars use a different phase, measured on entry
+Y_PHASE = [ROOM_Y_PHASE]   # Link's y is 5 mod 8 in rooms - see room_ys(); cellars use a
+                       # different phase, measured on entry by set_phase()
 
 
 def set_phase(y: int) -> None:
@@ -637,7 +663,8 @@ def plan(cells, kb: TileKB, start: tuple[int, int], goal, optimistic: bool = Fal
             if not legal(cells, kb, nxt[0], nxt[1], optimistic, extra, ok_cells):
                 # escaping only ever excuses a solid tile, never a step off the screen: that
                 # would scroll into the next room instead of getting unstuck
-                on_screen = 0 <= nxt[0] <= 240 and nxt[1] + 3 >= PLAY_TOP and nxt[1] + 19 <= PLAY_TOP + 176
+                on_screen = (0 <= nxt[0] <= 240 and nxt[1] + BOX_TOP >= PLAY_TOP
+                         and nxt[1] + BOX_BOT <= PLAY_TOP + 176)
                 if not (escaping(cur) and on_screen):
                     continue
             if forbid is not None and forbid(*nxt) and not goal(*nxt):
@@ -849,7 +876,9 @@ class Navigator:
         emu = self.emu
         s = emu.state()
         self.kb.use(s.level, s.mode)
-        set_phase(s.y if s.mode == 9 else 5)     # rooms/overworld: fixed grid; cellars: measured
+        # rooms/overworld: the lattice is derived (room_ys); cellars: measured on entry, and
+        # genuinely a different phase - a cellar's playfield is not the overworld's.
+        set_phase(s.y if s.mode == 9 else ROOM_Y_PHASE)
         if any(t == 0x4B for t in emu.ram(0x34F, 12)):
             # an old man is talking: Link is frozen until the text finishes. Hold a direction until he moves.
             s0 = s
