@@ -26,9 +26,43 @@ class Explorer:
     def __init__(self, emu: BizHawk, nav: Navigator, log=print):
         self.emu, self.nav, self.log = emu, nav, log
         self.level = 0
+        # `rooms.json` carries an "md5" key naming the cartridge it was recorded by walking (added
+        # 2026-10-05, same device `knowledge/tiles.json` uses). It is held separately rather than
+        # living in `self.rooms`, because `self.rooms` is iterated and rewritten wholesale by
+        # `_remember`/`_remember_exit` - a stamp sitting in it would be dropped the first time a
+        # screen was added, which is the whole failure `testing/test_owmap_gate.py` check 8 exists
+        # to catch. A walk recorded on one cartridge says nothing about another, so the stamp is
+        # written once on construction and never overwritten.
         self.rooms: dict = {}
+        self.md5 = None
         if ROOMS_PATH.exists():
-            self.rooms = json.loads(ROOMS_PATH.read_text())
+            doc = json.loads(ROOMS_PATH.read_text())
+            self.md5 = doc.get("md5")
+            self.rooms = {k: v for k, v in doc.items() if isinstance(v, dict)}
+        if not self.md5:
+            from .emulator import rom_md5
+            from . import profile
+            # An unstamped file cannot vouch for a cartridge, so the walk that is about to happen
+            # stamps it with the one in use. Stamping on first write rather than refusing: the
+            # alternative is a knowledge base nobody can extend.
+            self.md5 = profile.active().md5
+            self.log(f"knowledge/rooms.json carries no cartridge stamp; recording this walk as "
+                     f"{self.md5[:12]}... (it is a walk of THIS cartridge's overworld)")
+        elif self.md5 != self._active_md5():
+            self.log(f"NOTE: knowledge/rooms.json was recorded on {self.md5[:12]}... and this is "
+                     f"{self._active_md5()[:12]}... - adding screens to it would mix two maps. "
+                     f"Point HARNESS at a separate knowledge file before exploring.")
+
+    @staticmethod
+    def _active_md5() -> str:
+        from . import profile
+        return profile.active().md5
+
+    def _write(self) -> None:
+        ROOMS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"md5": self.md5} if self.md5 else {}
+        doc.update(self.rooms)
+        ROOMS_PATH.write_text(json.dumps(doc))
 
     def key(self, room: int) -> str:
         return f"L{self.level}_{room:02x}" if self.level else f"{room:02x}"
@@ -37,12 +71,11 @@ class Explorer:
         key = self.key(room)
         if key not in self.rooms:
             self.rooms[key] = {"cells": "".join(f"{cells[r][c]:02x}" for r in range(22) for c in range(32)), "exits": {}}
-            ROOMS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            ROOMS_PATH.write_text(json.dumps(self.rooms))
+            self._write()
 
     def _remember_exit(self, room: int, entry: str, d: str, result) -> None:
         self.rooms[self.key(room)]["exits"][f"{entry}:{d}"] = result
-        ROOMS_PATH.write_text(json.dumps(self.rooms))
+        self._write()
 
     def _exit_with_force(self, d: str):
         """Try the exit; if the door won't open and enemies are present, it's probably a shutter:

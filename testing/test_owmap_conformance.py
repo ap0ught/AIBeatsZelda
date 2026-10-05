@@ -409,11 +409,26 @@ print(f"B.  check() on {stock_md5[:12]}...: {n} walked overworld screens, {exact
 # ... and the 98 are the same 98, by id. A knowledge base that quietly lost a screen would
 # otherwise still report 98/98 if it lost one and gained another; and the count alone does
 # not say the overworld filter still excludes the 35 dungeon screens.
-rooms = json.loads((owmap.HARNESS / "knowledge" / "rooms.json").read_text(encoding="utf-8"))
+rooms_doc = json.loads((owmap.HARNESS / "knowledge" / "rooms.json").read_text(encoding="utf-8"))
+# `rooms.json` carries an "md5" key naming the cartridge it was recorded by walking, added
+# 2026-10-05 with the same device `knowledge/tiles.json` uses - the gate in
+# `testing/test_owmap_gate.py` needs to know which cartridge a mismatch is against, and it cannot
+# work that out from the filename. It is filtered out here rather than special-cased, because
+# `check()` filters on `isinstance(v, dict)` and this file should filter the same way.
+assert set(rooms_doc) >= WALKED, "the walked-screen set is not in the file at all"
+assert rooms_doc.get("md5") == VERIFIED_ROM_MD5, (
+    f"rooms.json is stamped {rooms_doc.get('md5')!r}, not the cartridge it was recorded by walking "
+    f"({VERIFIED_ROM_MD5}). A knowledge base stamped with another cartridge's md5 makes the gate "
+    f"lenient where it should be strict - see testing/test_owmap_gate.py.")
+rooms = {k: v for k, v in rooms_doc.items() if isinstance(v, dict)}
 overworld = {k for k, v in rooms.items()
              if not k.startswith("L") and len(v.get("cells", "")) == 1408}
 dungeon = {k for k, v in rooms.items() if k.startswith("L") and len(v.get("cells", "")) == 1408}
 assert len(rooms) == 133, len(rooms)
+assert len(rooms_doc) == len(rooms) + 1, (
+    f"rooms.json holds {len(rooms_doc)} keys but {len(rooms)} are screens. The extra one is "
+    f"expected to be the cartridge stamp and nothing else; anything more means check()'s filter "
+    f"and this file's are reading the same file differently.")
 assert len(overworld) == 98 and len(dungeon) == 35, (len(overworld), len(dungeon))
 assert len(overworld | dungeon) == len(rooms), (
     f"{len(rooms) - len(overworld | dungeon)} entries are neither 1408 hex cells nor "

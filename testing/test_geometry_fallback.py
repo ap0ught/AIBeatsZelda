@@ -18,15 +18,36 @@ next phase's job is to add a row to `GEOMETRY` for Zelda 1 Redux, and:
   * `describe()` - the one function whose whole purpose is to say which cartridge is in
     effect - is called from **zero** places in `zelda/` or any root-level script. The only
     callers are tests and the example in its own docstring.
-  * `profile.py:38-39` claims "`describe()` and every gate run print the md5, so a
-    fallback cannot pass unnoticed." That is **false today**, and check 1 below is what
-    false looks like as a test: the assertion counts the call sites and gets zero.
+  * `profile.py:38-39` claimed "`describe()` and every gate run print the md5, so a
+    fallback cannot pass unnoticed." That was **false**, and check 1 below was what
+    false looked like as a test: the assertion counted the call sites and got zero.
 
-So the failure chain is short and silent. Flip one byte anywhere in the tables, and
-`check()` reports 49 of 98 screens decoding, prints it, and exits 0 (check 4). Add a
+So the failure chain was short and silent. Flip one byte anywhere in the tables, and
+`check()` reported 49 of 98 screens decoding, printed it, and exited 0 (check 4). Add a
 Redux row with a typo in its md5, and `GEOMETRY.get()` misses it, the fallback fires, and
 the engine decodes Redux with stock geometry - with `matched=False` set on an object
 nobody reads (checks 3 and 5).
+
+## WHAT CHANGED ON 2026-10-05, AND WHAT THIS FILE NOW HOLDS
+
+`python3 -m zelda.owmap` is a gate. It prints `profile.describe()`, prints **every** failing
+screen rather than `diffs[:20]`, and exits non-zero when a decode it should trust comes out
+wrong - which for an UNRECOGNISED cartridge means 49 of 98 is a failure, not a different game.
+`testing/test_owmap_gate.py` is that gate's test; the Redux row landed the same day and
+`testing/test_geometry_redux.py` is that row's test.
+
+So **four of this file's pins fired and were re-measured**, each in the way its own comment
+said it would be, and none of the numbers underneath moved:
+
+| was | is |
+|---|---|
+| check 1: `describe_calls == []` | `describe_calls` is non-empty, and the DEFECT is inverted to match |
+| check 1: `matched_reads == []` | non-empty, and inverted - the gate *branches* on `matched` |
+| check 3: `len(GEOMETRY) == 1` | 2 rows, asserted to be field-for-field identical |
+| check 4: `rep["code"] == 0` | `!= 0`, and the damage below it is unchanged to the cell |
+
+That table is the point of writing the pins at all. Each one said "when this is fixed, this
+fires", and each fired on the right thing rather than on a side effect.
 
 ## WHAT THIS FILE DOES NOT DUPLICATE
 
@@ -51,19 +72,25 @@ not repeated here:
     PRG offset (test_profile `NoInlinedGeometryRemains`);
   * two cartridges in one process do not share a byte cache (test_profile).
 
-What is left, and what is here: **the extension point is never exercised** (checks 2, 3),
-**a dead `GEOMETRY` row is undetectable** (checks 3, 5), **the reporting functions have no
-production callers** (check 1), **one `Geometry` field is read by nothing** (check 6), and
-**what a second cartridge actually changed, byte for byte** (check 7).
+What is left, and what is here: **a dead `GEOMETRY` row is undetectable** (checks 3, 5),
+**one `Geometry` field is read by nothing** (check 6), **what a second cartridge actually
+changed, byte for byte** (check 7), and **which gates print the cartridge** (check 1, which
+now has one).
+
+The extension point (old check 2) was here because nothing exercised it - `GEOMETRY` had one
+row and both other test files only ever took the fallback. It is **no longer synthetic**:
+Redux has a real row (`testing/test_geometry_redux.py`) and check 2 still installs a
+throwaway one to prove the mechanism rather than the row, which is a different claim.
 
 ## WHAT IT DOES NOT CLAIM
 
-1. **Nothing here fixes the fallback, and two of these checks pin it as a defect on
-   purpose.** Check 1 asserts that `describe()` has no production callers, and check 6
-   asserts that `room_stride` is read by no module. Both are `DEFECT` in the output and
-   both **fail the moment the hole is closed** - which is the intended signal, the same
-   convention `testing/test_ips_patch.py` uses for its MISMATCH and DEFECT checks. Do not
-   silence one by editing this file in the same change that fixes the code.
+1. **Nothing here fixes the fallback.** Checks 1 and 6 still pin holes as defects on
+   purpose, and both **fail the moment the hole is closed** - the intended signal, the same
+   convention `testing/test_ips_patch.py` uses. Do not silence one by editing this file in
+   the same change that fixes the code; check 1 shows what closing one looked like on
+   2026-10-05, and both of its assertions are now **inverted** rather than deleted, so
+   "the gate stopped printing the cartridge" is caught too. Check 6's `room_stride` is
+   untouched and still unread.
 
 2. **`dead_rows()` is a rule written here, not a guard that exists.** Check 3 defines it,
    shows it fires on a planted typo, and then asserts it is clean today. Nothing in
@@ -194,6 +221,15 @@ def bare_call_sites(name: str) -> list:
 
 describe_calls = call_sites("describe")
 reason_calls = call_sites("unverified_reason")
+# `unverified_reason()` is still uncalled, and that stays a DEFECT rather than becoming an assert
+# that quietly passes. The same reason as `describe()` above, in the other direction: a reporting
+# function nothing calls is a reporting function nobody reads. What it would say - "this is not the
+# cartridge run6's fingerprint was computed on" - is exactly what the new gate's exit code encodes
+# by other means, so this is not urgent; it is not nothing.
+assert reason_calls == [], (
+    f"DEFECT: Profile.unverified_reason() has {len(reason_calls)} production call sites - "
+    f"{reason_calls}. It is the prose twin of what `replay.verify()` already refuses on, and "
+    f"nothing in zelda/ says it.")
 emu_reason_calls = sorted(set(call_sites("unverified_rom_reason"))
                           | set(bare_call_sites("unverified_rom_reason")))
 matched_reads = []
@@ -215,21 +251,54 @@ assert emu_reason_calls, (
     "zelda/emulator.py:unverified_rom_reason is called from production (replay.verify) and "
     "is not; if that changed, this file's claim that the PROFILE-side twin is the dead one "
     "needs rechecking")
-assert describe_calls == [], (
-    f"DEFECT: Profile.describe() now has {len(describe_calls)} production call site(s) - "
-    f"{describe_calls}. This check pins the hole and is MEANT to fail once describe() is "
-    f"wired into a gate; when it does, delete this assert and say in the commit which gate "
-    f"now prints the md5.")
+# CLOSED 2026-10-05. `describe()` had no production caller and this asserted that, with a message
+# saying "this check pins the hole and is MEANT to fail once describe() is wired into a gate; when
+# it does, delete this assert and say in the commit which gate now prints the md5". It fired on
+# `zelda/owmap.py`, and the gate is `python3 -m zelda.owmap`: it prints `profile.describe()` as its
+# first line and exits non-zero when a walk it trusts no longer decodes
+# (`testing/test_owmap_gate.py` is that file, and it asserts the md5 is on stdout for every
+# cartridge).
+#
+# The assert is not simply deleted - it is inverted, because "describe() has no production caller"
+# is now the DEFECT rather than the claim. `profile.py:38-39` says "describe() and every gate run
+# print the md5, so a fallback cannot pass unnoticed", and one gate now does; the next one should
+# too, and this says so instead of going quiet.
+GATES_THAT_PRINT_THE_MD5 = ("zelda/owmap.py",)
+assert describe_calls, (
+    f"DEFECT: Profile.describe() has {len(describe_calls)} production call sites again - "
+    f"{describe_calls or 'none'}. `python3 -m zelda.owmap` used to print it and no longer does, so "
+    f"a fallback can pass unnoticed again. profile.py:38-39 claims every gate prints the md5 and "
+    f"the only one that did was removed.")
+assert {p.split(":")[0] for p in describe_calls} <= set(GATES_THAT_PRINT_THE_MD5), (
+    f"describe() is called from {sorted({p.split(':')[0] for p in describe_calls})}, which is not "
+    f"in GATES_THAT_PRINT_THE_MD5 = {list(GATES_THAT_PRINT_THE_MD5)}. Add the module there when a "
+    f"gate starts printing the cartridge - that list is the record of which ones do.")
 assert reason_calls == [], (
     f"DEFECT: Profile.unverified_reason() now has {len(reason_calls)} production call "
-    f"site(s) - {reason_calls}. Same convention as the assert above.")
-assert matched_reads == [], (
-    f"DEFECT: `.matched` is now read in production at {matched_reads}. Until something "
-    f"branches on it, an unrecognised cartridge and a recognised one behave identically.")
-print(f"DEFECT 1. Profile.describe() production call sites: {len(describe_calls)}; "
-      f"Profile.unverified_reason(): {len(reason_calls)}; reads of `.matched` outside "
-      f"profile.py: {len(matched_reads)}. profile.py:38-39 claims every gate prints the md5 "
-      f"- none does")
+    f"site(s) - {reason_calls}. Same convention as the assert above, and still true: it is the "
+    f"prose twin of what `replay.verify()` already refuses on, and nothing in zelda/ says it.")
+# CLOSED 2026-10-05, and inverted for the same reason as `describe()`. `.matched` was read by
+# nothing and the message said "until something branches on it, an unrecognised cartridge and a
+# recognised one behave identically". Now `zelda/owmap.py`'s gate branches on it, and the branch is
+# the one that matters: an UNRECOGNISED cartridge is a reason to DISTRUST a decode (one flipped byte
+# at ow_col_dir gives 49 of 98 and exit 1), while a RECOGNISED second cartridge may disagree with a
+# knowledge base walked on the first (53 of 98, exit 0). `testing/test_owmap_gate.py` asserts all
+# three directions and breaks each of them.
+assert matched_reads, (
+    f"DEFECT: `.matched` is read by nothing again ({matched_reads or 'no sites'}). The gate in "
+    f"zelda/owmap.py decides leniency on it, and without it an unrecognised cartridge is waved "
+    f"through at 49 of 98.")
+assert {p.split(":")[0] for p in matched_reads} <= set(GATES_THAT_PRINT_THE_MD5), (
+    f"`.matched` is read from {sorted({p.split(':')[0] for p in matched_reads})}, which is not in "
+    f"GATES_THAT_PRINT_THE_MD5 = {list(GATES_THAT_PRINT_THE_MD5)}.")
+print(f"1. Profile.describe() production call sites: {len(describe_calls)} "
+      f"{describe_calls} - the gate in zelda/owmap.py prints it, so profile.py:38-39 is now true "
+      f"of one gate rather than of none")
+print(f"1. reads of `.matched` outside profile.py: {len(matched_reads)} {matched_reads} - the "
+      f"same gate decides leniency on it, and an UNRECOGNISED cartridge now fails rather than "
+      f"being reported")
+print(f"DEFECT 1. Profile.unverified_reason(): {len(reason_calls)} production call sites. Still "
+      f"uncalled; it says in prose what `replay.verify()` refuses on")
 print(f"          (emulator.unverified_rom_reason, the refusing twin, has "
       f"{len(emu_reason_calls)}: {emu_reason_calls})")
 
@@ -458,9 +527,13 @@ if REDUX.exists() and REDUX_MD5 in VISIBLE:
           f"{REDUX_MD5[:8]}...): dead_rows() finds it. Nothing in zelda/ runs dead_rows()")
 
 # =============================================================================================
-# 4. THE FALBACK IS SILENT IN THE SENSE THAT MATTERS: one flipped byte, half the world
-#    model wrong, exit 0. `check()` reports it; it does not gate on it. Run as a command so
-#    the exit status is the thing being asserted, which is the actual finding.
+# 4. THE FALLBACK IS NO LONGER SILENT: one flipped byte, half the world model wrong, and the
+#    module now EXITS 1. It used to exit 0, which was this file's headline finding, and the
+#    assert below used to require `code == 0` on purpose. `testing/test_owmap_gate.py` is the
+#    gate's own test and asserts the whole rule; this check keeps the byte-level damage measured
+#    here, because the gate's fix must not have changed WHAT the decode gets wrong - only what
+#    the module does about it. So `exact`, the per-screen counts and the screen list are all
+#    still pinned exactly, and only the exit code moved from 0 to 1.
 # =============================================================================================
 DRIVER = """
 import json, sys
@@ -478,11 +551,12 @@ def report(rom: Path) -> dict:
     """Two subprocesses, both pointed at `rom` with ZELDA_ROM set.
 
     The first is `python3 -m zelda.owmap` itself, because the thing being asserted is its
-    EXIT STATUS and its one line of output - the finding is that a wrong decode produces
-    exit 0. The second is the same `check()` behind a driver that reports which cartridge
-    it actually read, because the module prints neither the md5 nor `matched` and a
-    number with no cartridge attached is the exact ambiguity this whole project keeps
-    losing hours to (journal 47).
+    EXIT STATUS and its output - the finding was that a wrong decode produced exit 0, and it
+    now produces 1. The second is the same `check()` behind a driver that reports which
+    cartridge it actually read, because a number with no cartridge attached is the exact
+    ambiguity this whole project keeps losing hours to (journal 47). The driver still earns
+    its place: the module's own output is prose, and these checks want the raw per-screen
+    counts as data.
     """
     proc = subprocess.run([sys.executable, "-m", "zelda.owmap"], cwd=ROOT,
                           capture_output=True, text=True,
@@ -507,25 +581,35 @@ assert rep["md5"] == synth_md5, f"the driver read {rep['md5']}, not the ROM it w
 assert rep["matched"] == "no", rep["matched"]
 assert rep["n"] == 98, rep["n"]
 assert rep["exact"] == 49, f"one flipped byte at ow_col_dir decodes {rep['exact']}/98, not 49"
-assert rep["code"] == 0, (
-    f"python3 -m zelda.owmap exited {rep['code']} on a cartridge with half the overworld "
-    f"decoding wrong. That is the finding this file exists to make: the one end-to-end "
-    f"validator of the geometry decode reports the damage and returns 0.")
+assert rep["code"] != 0, (
+    f"python3 -m zelda.owmap exited {rep['code']} on a cartridge with half the overworld decoding "
+    f"wrong. This used to be the headline finding of this file and it is now the gate: an "
+    f"UNRECOGNISED cartridge is a reason to distrust the decode, not to wave it through.")
+assert synth_md5 in rep["text"] and "UNRECOGNISED" in rep["text"], (
+    f"the module's output does not name the cartridge it decoded, or does not say the geometry "
+    f"is a fallback: {rep['text']}")
 assert f"98 walked overworld screens, {rep['exact']} decode exactly" in rep["text"], rep["text"]
-assert rep["text"].count("cells differ") == 20, (
-    f"the module printed {rep['text'].count('cells differ')} per-screen lines, not the 20 "
-    f"its `diffs[:20]` slice promises: {rep['text']}")
+# It used to print only the first 20 of 49 failing screens, so two thirds of the damage was not on
+# the screen and a reader could not tell 49 from 20. All 49 now, and the count is asserted against
+# the driver rather than against itself.
+assert rep["text"].count("cells differ") == len(rep["bad"]) == 49, (
+    f"the module printed {rep['text'].count('cells differ')} per-screen lines for "
+    f"{len(rep['bad'])} failing screens; it used to print 20 of them via `diffs[:20]`")
 assert sum(rep["bad"].values()) == 11240, sum(rep["bad"].values())
 assert len(rep["bad"]) == 49, len(rep["bad"])
 assert max(rep["bad"].values()) == 612 and min(rep["bad"].values()) == 40, \
     (max(rep["bad"].values()), min(rep["bad"].values()))
+# The damage is byte-for-byte what it was. The gate changed what the module DOES about a bad
+# decode, not what the bad decode is - which is the property that makes the previous exit-0
+# finding still meaningful as a measurement rather than merely as an anecdote.
+assert rep["exact"] == 49 and rep["n"] == 98, (rep["n"], rep["exact"])
 print(f"4.  one flipped byte at ow_col_dir ${STOCK_GEOM.ow_col_dir:05X}: {rep['n']} screens, "
       f"{rep['exact']} decode exactly, {len(rep['bad'])} wrong "
       f"({sum(rep['bad'].values())} cells, {min(rep['bad'].values())}..{max(rep['bad'].values())} "
-      f"per screen), matched=False - and `python3 -m zelda.owmap` exits {rep['code']}")
-print(f"4b. ... and it prints only the first {rep['text'].count('cells differ')} of those "
-      f"{len(rep['bad'])} failing screens, so the module's own output hides two thirds of "
-      f"the damage")
+      f"per screen), matched=False - and `python3 -m zelda.owmap` now exits {rep['code']}, "
+      f"having reported the damage and returned 0 until 2026-10-05")
+print(f"4b. ... and prints all {rep['text'].count('cells differ')} of those failing screens, not "
+      f"the first 20 - so nothing the gate reports is hidden by its own truncation")
 
 # =============================================================================================
 # 5. A HASH-IDENTICAL COPY OF STOCK IS STILL STOCK. The fallback is keyed on the md5, not on

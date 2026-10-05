@@ -107,10 +107,12 @@ Run:  python3 testing/test_owmap_conformance.py
 Cited by production code. These comments are where the numbers came from,
 so if this script's method is wrong, the constant is wrong too:
 
+- ``zelda/owmap.py`:227` - `testing/test_owmap_conformance.py` uses, and how "the gate is deliberately lenient here" stops
 - ``zelda/profile.py`:110` - # decoder is not. testing/test_owmap_conformance.py pins all 45 failing screens; this file asserts
 
 ## See also
 
+- [`test_owmap_gate.py`](test_owmap_gate.md)
 - [`test_geometry_redux.py`](test_geometry_redux.md)
 
 ---

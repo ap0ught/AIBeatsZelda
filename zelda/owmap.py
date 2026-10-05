@@ -8,6 +8,7 @@ primary/secondary square tables at $1697C) and is validated against every screen
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from . import profile as _profile
@@ -146,12 +147,33 @@ def info(room: int, quest: int = 1) -> dict:
     return out
 
 
+ROOMS_PATH = HARNESS / "knowledge" / "rooms.json"
+
+
+def rooms_kb_md5() -> str | None:
+    """The md5 of the cartridge `knowledge/rooms.json` was recorded by walking, or None.
+
+    This file is a RECORD OF A WALK, so which cartridge was walked is a fact about it rather than
+    about the code reading it - and the gate needs to know, because "45 screens do not decode" means
+    a regression on the recorded cartridge and a correct answer on any other one. Stamped 2026-10-05
+    with the same device `knowledge/tiles.json` carries; see `testing/test_owmap_gate.py`.
+
+    None means "unstamped", which is the state of every knowledge file written before the stamps
+    existed. The gate treats it as untrustworthy rather than assuming stock: an unstamped oracle
+    cannot vouch for any cartridge.
+    """
+    v = json.loads(ROOMS_PATH.read_text(encoding="utf-8")).get("md5")
+    return v if isinstance(v, str) else None
+
+
 def check() -> tuple[int, int, list]:
     """Compare the decoded screens with every overworld screen the bot has walked. Returns (screens, exact, diffs)."""
-    rooms = json.loads((HARNESS / "knowledge" / "rooms.json").read_text(encoding="utf-8"))
+    rooms = json.loads(ROOMS_PATH.read_text(encoding="utf-8"))
     n = exact = 0
     diffs = []
     for key, v in rooms.items():
+        if not isinstance(v, dict):
+            continue                         # the cartridge stamp, not a screen
         if key.startswith("L") or len(v.get("cells", "")) != 1408:
             continue
         room = int(key, 16)
@@ -167,8 +189,90 @@ def check() -> tuple[int, int, list]:
     return n, exact, diffs
 
 
-if __name__ == "__main__":
+def _gate() -> int:
+    """`python3 -m zelda.owmap` as a gate, and what it is allowed to gate on.
+
+    `check()` used to be followed by a print and nothing else: `owmap.py` had no `sys.exit` in
+    `__main__`, so one flipped byte at `ow_col_dir` gave 49 of 98 and 11,188 wrong cells and
+    **exit 0**. The output also named neither the cartridge nor whether it was recognised, and
+    `diffs[:20]` printed 20 of the 49 failing screens - so two thirds of the damage was not even on
+    the screen, and "49 of 98" could have been a bad decode or a bad knowledge base with nothing on
+    the terminal to tell the two apart. That ambiguity is what `journal/47` cost a day over.
+
+    So this prints `profile.describe()` first, prints **every** failing screen, and returns an exit
+    code. The exit code is the delicate part.
+
+    So the rule is not "stock or not" - it is **"is leniency earned?"**, and there are three cases,
+    distinguished rather than lumped:
+
+    | the selected cartridge | leniency | why |
+    |---|---|---|
+    | is the cartridge `rooms.json` was recorded on | **none** | the knowledge base describes these bytes; a mismatch is a regression |
+    | is a *recognised* second cartridge (`matched=True`, different md5) | yes, reported | rooms.json is a walk of a different overworld; 53/98 is the right answer to that question |
+    | is **unrecognised** (`matched=False`) | **none** | nothing says these bytes are a different game, so nothing licenses a mismatch |
+
+    That third row is the one that was reported as the headline defect, and it is why leniency is
+    not simply "any cartridge but stock". One flipped byte at `ow_col_dir` is not a different game:
+    it is this game's tables with one entry corrupted, decoded through the stock offsets, matching
+    49 of 98. A validator that exits 0 on that is not lenient, it is broken. `matched=False` means
+    "I do not recognise this cartridge", which is a reason to *distrust* the decode, not to wave it
+    through.
+
+    The middle row is the genuinely delicate one. `knowledge/rooms.json` was recorded by walking
+    stock's overworld, so for Redux it is not a stale oracle for a broken decoder - it is a
+    different map, and 53 of 98 is the correct answer to "which of stock's 98 walked screens does
+    Redux's overworld match". Gating on that would be a permanently red gate, and a permanently red
+    gate gets skipped, which is the failure this project keeps paying for. `ZELDA_REQUIRE_REDUX=1`
+    turns it into a hard failure on a machine that holds the second cartridge: the same device
+    `testing/test_owmap_conformance.py` uses, and how "the gate is deliberately lenient here" stops
+    being indistinguishable from "the gate is broken".
+
+    The exit code is `exact != n` wherever leniency is not earned. No threshold: "every walked
+    screen decodes" is the claim `rooms.json` supports, and a tolerance would be a number nobody
+    chose.
+    """
+    prof = _profile.active()
     n, exact, diffs = check()
+    print(prof.describe())
     print(f"{n} walked overworld screens, {exact} decode exactly")
-    for key, k, sample in diffs[:20]:
+    for key, k, sample in diffs:
         print(f"   {key}: {k} cells differ, e.g. " + ", ".join(f"(r{r},c{c}) seen {a:02x} decoded {b:02x}" for r, c, a, b in sample))
+    if exact == n:
+        return 0
+
+    kb_md5 = rooms_kb_md5()
+    same_walk = prof.md5 == kb_md5
+    print(f"\n{n - exact} of {n} screens do not decode against knowledge/rooms.json, "
+          f"which was recorded on {kb_md5[:12] + '...' if kb_md5 else 'a cartridge this repo does not name'}")
+
+    if same_walk:
+        print(f"  FAIL: this IS the cartridge rooms.json was recorded on "
+              f"({kb_md5[:12]}...), so a walked screen no longer decoding is a regression.")
+        return 1
+
+    if not prof.matched:
+        # UNRECOGNISED. Nothing here says these bytes are a different game, so nothing licenses 49
+        # of 98. This is the case the whole gate was added for.
+        print(f"  FAIL: {prof.md5[:12]}... is UNRECOGNISED - no GEOMETRY row, so this decode is the\n"
+              f"  stock geometry over unknown bytes. An unrecognised cartridge is a reason to "
+              f"distrust\n  the decode, not a reason to wave it through; see zelda/profile.py.")
+        return 1
+
+    if os.environ.get("ZELDA_REQUIRE_REDUX") == "1":
+        print(f"  FAIL: ZELDA_REQUIRE_REDUX=1 and rooms.json does not describe this cartridge.")
+        return 1
+
+    # The expected case, said out loud rather than left as an unexplained 0.
+    print(f"  not gated, and this is expected: rooms.json was recorded by walking a DIFFERENT "
+          f"cartridge\n  ({kb_md5[:12]}...) and this is {prof.md5[:12]}... "
+          f"({Path(prof.path).name}), which has geometry of its own.\n"
+          f"  {n - exact} screens genuinely differ and {exact} genuinely match - the second "
+          f"cartridge changed\n  half the layout descriptors. Set ZELDA_REQUIRE_REDUX=1 on a "
+          f"machine that holds it to insist\n  on the number. The fix is to walk THIS cartridge's "
+          f"overworld into rooms_redux.json,\n  not to change the decoder - see journal/50.")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(_gate())
