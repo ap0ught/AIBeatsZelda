@@ -9,9 +9,9 @@ Hash for BootGod: BE2F5DC8C5BA8EC1A344A71F9FB204750AF24FE7
 BootGod entry found: Legend of Zelda, The
 Core reported BoardID: "mmc1"
 [Lua Console] loaded script /home/cmayfield/code/games/aibeatszelda/src/bridge.lua
-[Lua script: bridge] bridge: connected on port 33851
+[Lua script: bridge] bridge: connected on port 43381
 [Lua script: bridge] bridge: connection closed, exiting
 [QuickerNES] Cart Mapper Info: Mapper: 1 - Submapper: 0
-[31mparsing command-line flags: --lua=/home/cmayfield/code/games/aibeatszelda/src/bridge.lua --userdata=port:33851 /home/cmayfield/code/games/aibeatszelda/src/roms/Legend of Zelda, The (USA) (Rev 1).nes(B[m
+[31mparsing command-line flags: --lua=/home/cmayfield/code/games/aibeatszelda/src/bridge.lua --userdata=port:43381 /home/cmayfield/code/games/aibeatszelda/src/roms/Legend of Zelda, The (USA) (Rev 1).nes(B[m
 [31m(B[m
-[31m(mono:2562139): Gtk-WARNING **: 13:22:40.702: Unable to locate theme engine in module_path: "adwaita",(B[m
+[31m(mono:1257559): Gtk-WARNING **: 16:30:35.348: Unable to locate theme engine in module_path: "adwaita",(B[m
